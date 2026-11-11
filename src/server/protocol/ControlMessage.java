@@ -1,10 +1,10 @@
-package stream.protocol;
+package server.protocol;
 
 import java.util.Objects;
 
 /**
  * Minimal parsed control line: command + optional argument.
- * Example wire forms (temporary, not a real protocol):
+ * Example wire forms:
  *   SETUP 5006
  *   PLAY
  *   PAUSE

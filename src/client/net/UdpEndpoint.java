@@ -1,4 +1,4 @@
-package stream.net;
+package client.net;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -11,8 +11,7 @@ import java.net.SocketException;
 import java.util.Objects;
 
 /**
- * Bound UDP socket for future media (RTP) traffic.
- * Exposes raw send/receive only — no packet layout yet.
+ * Local UDP socket for receiving future media traffic.
  */
 public final class UdpEndpoint implements Closeable {
 
@@ -30,8 +29,8 @@ public final class UdpEndpoint implements Closeable {
         return new UdpEndpoint(socket);
     }
 
-    public static UdpEndpoint bindEphemeral(String host) throws SocketException, IOException {
-        return bind(host, 0);
+    public static UdpEndpoint bindEphemeral() throws SocketException, IOException {
+        return bind("0.0.0.0", 0);
     }
 
     public int localPort() {
@@ -46,23 +45,10 @@ public final class UdpEndpoint implements Closeable {
         socket.setSoTimeout(timeoutMs);
     }
 
-    /**
-     * Receives into {@code buffer}; returns a view packet with actual length set.
-     */
     public DatagramPacket receive(byte[] buffer) throws IOException {
         DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
         socket.receive(packet);
         return packet;
-    }
-
-    public void send(byte[] data, int offset, int length, SocketAddress destination)
-            throws IOException {
-        DatagramPacket packet = new DatagramPacket(data, offset, length, destination);
-        socket.send(packet);
-    }
-
-    public void send(byte[] data, SocketAddress destination) throws IOException {
-        send(data, 0, data.length, destination);
     }
 
     public boolean isClosed() {

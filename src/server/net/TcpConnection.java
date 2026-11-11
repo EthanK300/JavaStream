@@ -1,4 +1,4 @@
-package stream.net;
+package server.net;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -29,12 +29,6 @@ public final class TcpConnection implements Closeable {
                 new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
     }
 
-    public static TcpConnection connect(String host, int port, int timeoutMs) throws IOException {
-        Socket socket = new Socket();
-        socket.connect(new InetSocketAddress(host, port), timeoutMs);
-        return new TcpConnection(socket);
-    }
-
     public String remoteAddress() {
         return socket.getRemoteSocketAddress() != null
                 ? socket.getRemoteSocketAddress().toString()
@@ -51,16 +45,10 @@ public final class TcpConnection implements Closeable {
                 : "unknown";
     }
 
-    /**
-     * Blocks until a full line is available, or returns null on EOF.
-     */
     public String readLine() throws IOException {
         return in.readLine();
     }
 
-    /**
-     * Writes a line and flushes so the peer sees it promptly.
-     */
     public void writeLine(String line) throws IOException {
         out.write(line);
         out.write('\n');

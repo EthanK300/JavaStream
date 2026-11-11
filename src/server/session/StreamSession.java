@@ -1,18 +1,19 @@
-package stream.session;
+package server.session;
 
 import java.net.SocketAddress;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Per-client session bookkeeping: state + peer media address.
- * Media payload / packet sequencing will plug in later.
+ * Per-client session bookkeeping: role, stream code, state, media address.
  */
 public final class StreamSession {
 
     private final String sessionId;
     private final AtomicReference<SessionState> state =
             new AtomicReference<>(SessionState.INIT);
+    private volatile ClientRole role = ClientRole.NONE;
+    private volatile String streamCode;
     private volatile SocketAddress clientMediaAddress;
     private volatile int clientMediaPort = -1;
 
@@ -28,6 +29,14 @@ public final class StreamSession {
         return state.get();
     }
 
+    public ClientRole role() {
+        return role;
+    }
+
+    public String streamCode() {
+        return streamCode;
+    }
+
     public SocketAddress clientMediaAddress() {
         return clientMediaAddress;
     }
@@ -37,9 +46,25 @@ public final class StreamSession {
     }
 
     /**
-     * Transition INIT → READY after the client has negotiated a media port.
+     * Claim a role and join code while still in INIT.
      */
+    public boolean claimRole(ClientRole role, String streamCode) {
+        Objects.requireNonNull(role, "role");
+        if (role == ClientRole.NONE) {
+            return false;
+        }
+        if (state.get() != SessionState.INIT || this.role != ClientRole.NONE) {
+            return false;
+        }
+        this.role = role;
+        this.streamCode = streamCode;
+        return true;
+    }
+
     public boolean setup(SocketAddress mediaAddress, int mediaPort) {
+        if (role == ClientRole.NONE) {
+            return false;
+        }
         this.clientMediaAddress = mediaAddress;
         this.clientMediaPort = mediaPort;
         return state.compareAndSet(SessionState.INIT, SessionState.READY);
@@ -63,6 +88,8 @@ public final class StreamSession {
     @Override
     public String toString() {
         return "StreamSession{id=" + sessionId
+                + ", role=" + role
+                + ", code=" + streamCode
                 + ", state=" + state.get()
                 + ", mediaPort=" + clientMediaPort + "}";
     }

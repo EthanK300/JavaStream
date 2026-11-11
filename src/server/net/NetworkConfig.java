@@ -1,4 +1,4 @@
-package stream.net;
+package server.net;
 
 /**
  * Tunables for the stream server's listening sockets.
@@ -10,7 +10,7 @@ public final class NetworkConfig {
     public static final int DEFAULT_CONTROL_PORT = 8554;
     public static final int DEFAULT_MEDIA_PORT = 5004;
     public static final int DEFAULT_BACKLOG = 50;
-    public static final int DEFAULT_SO_TIMEOUT_MS = 0; // blocking reads
+    public static final int DEFAULT_SO_TIMEOUT_MS = 0;
     public static final int DEFAULT_THREAD_POOL = 32;
 
     private final String bindHost;

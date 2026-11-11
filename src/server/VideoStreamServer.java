@@ -1,8 +1,9 @@
-package stream.server;
+package server;
 
-import stream.net.NetworkConfig;
-import stream.net.TcpConnection;
-import stream.net.UdpEndpoint;
+import server.net.NetworkConfig;
+import server.net.TcpConnection;
+import server.net.UdpEndpoint;
+import server.session.StreamRegistry;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -22,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class VideoStreamServer implements AutoCloseable {
 
     private final NetworkConfig config;
+    private final StreamRegistry registry = new StreamRegistry();
     private final AtomicBoolean running = new AtomicBoolean(false);
 
     private ServerSocket controlServer;
@@ -70,13 +72,12 @@ public final class VideoStreamServer implements AutoCloseable {
                     client.setSoTimeout(config.soTimeoutMs());
                 }
                 TcpConnection connection = new TcpConnection(client);
-                ClientHandler handler = new ClientHandler(connection, mediaEndpoint);
+                ClientHandler handler = new ClientHandler(connection, mediaEndpoint, registry);
                 clientPool.execute(handler);
             } catch (SocketException ex) {
                 if (running.get()) {
                     System.err.println("[server] accept failed: " + ex.getMessage());
                 }
-                // expected when close() interrupts accept()
             } catch (IOException ex) {
                 if (running.get()) {
                     System.err.println("[server] accept I/O: " + ex.getMessage());

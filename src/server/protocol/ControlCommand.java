@@ -1,10 +1,11 @@
-package stream.protocol;
+package server.protocol;
 
 /**
  * Named control verbs the server understands on the TCP channel.
- * Parsing of full protocol messages (headers, CSeq, etc.) comes later.
  */
 public enum ControlCommand {
+    STREAM,
+    WATCH,
     SETUP,
     PLAY,
     PAUSE,

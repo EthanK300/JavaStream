@@ -1,20 +1,18 @@
-package stream;
+package server;
 
-import stream.net.NetworkConfig;
-import stream.server.VideoStreamServer;
+import server.net.NetworkConfig;
 
 /**
- * Entry point: starts the video stream server control + media sockets.
+ * Entry point for the video stream server.
  *
  * Usage:
- *   java stream.ServerMain [controlPort] [mediaPort]
+ *   java server.ServerMain [controlPort] [mediaPort]
  */
 public final class ServerMain {
 
     private ServerMain() {}
 
     public static void main(String[] args) throws Exception {
-        // Keep socket addresses on IPv4 for simpler lab/local testing.
         System.setProperty("java.net.preferIPv4Stack", "true");
 
         NetworkConfig defaults = NetworkConfig.defaults();
