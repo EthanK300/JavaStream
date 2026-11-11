@@ -1,13 +1,20 @@
 package server.session;
 
+import java.io.IOException;
 import java.net.SocketAddress;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Per-client session bookkeeping: role, stream code, state, media address.
+ * Per-client session bookkeeping: role, stream code, state, media address,
+ * and an outbound sink for server-pushed lines (e.g. text to viewers).
  */
 public final class StreamSession {
+
+    @FunctionalInterface
+    public interface Outbound {
+        void sendLine(String line) throws IOException;
+    }
 
     private final String sessionId;
     private final AtomicReference<SessionState> state =
@@ -16,6 +23,7 @@ public final class StreamSession {
     private volatile String streamCode;
     private volatile SocketAddress clientMediaAddress;
     private volatile int clientMediaPort = -1;
+    private volatile Outbound outbound;
 
     public StreamSession(String sessionId) {
         this.sessionId = Objects.requireNonNull(sessionId, "sessionId");
@@ -45,9 +53,18 @@ public final class StreamSession {
         return clientMediaPort;
     }
 
-    /**
-     * Claim a role and join code while still in INIT.
-     */
+    public void setOutbound(Outbound outbound) {
+        this.outbound = outbound;
+    }
+
+    public void sendLine(String line) throws IOException {
+        Outbound sink = outbound;
+        if (sink == null) {
+            throw new IOException("no outbound sink for session " + sessionId);
+        }
+        sink.sendLine(line);
+    }
+
     public boolean claimRole(ClientRole role, String streamCode) {
         Objects.requireNonNull(role, "role");
         if (role == ClientRole.NONE) {
@@ -67,15 +84,42 @@ public final class StreamSession {
         }
         this.clientMediaAddress = mediaAddress;
         this.clientMediaPort = mediaPort;
-        return state.compareAndSet(SessionState.INIT, SessionState.READY);
+        SessionState current = state.get();
+        if (current == SessionState.PLAYING) {
+            return true;
+        }
+        return state.compareAndSet(SessionState.INIT, SessionState.READY)
+                || state.get() == SessionState.READY;
     }
 
+    /**
+     * PLAY is allowed from INIT (after role claim) or READY — SETUP optional for text mode.
+     */
     public boolean play() {
-        return state.compareAndSet(SessionState.READY, SessionState.PLAYING)
-                || state.get() == SessionState.PLAYING;
+        if (role == ClientRole.NONE) {
+            return false;
+        }
+        while (true) {
+            SessionState current = state.get();
+            if (current == SessionState.PLAYING) {
+                return true;
+            }
+            if (current == SessionState.INIT || current == SessionState.READY) {
+                if (state.compareAndSet(current, SessionState.PLAYING)) {
+                    return true;
+                }
+                continue;
+            }
+            return false;
+        }
     }
 
     public boolean pause() {
+        SessionState current = state.get();
+        if (current == SessionState.READY || current == SessionState.INIT) {
+            // Already not playing.
+            return state.compareAndSet(current, SessionState.READY) || state.get() == SessionState.READY;
+        }
         return state.compareAndSet(SessionState.PLAYING, SessionState.READY);
     }
 
@@ -83,6 +127,7 @@ public final class StreamSession {
         state.set(SessionState.CLOSED);
         clientMediaAddress = null;
         clientMediaPort = -1;
+        outbound = null;
     }
 
     @Override

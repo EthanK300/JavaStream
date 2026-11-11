@@ -9,5 +9,7 @@ public enum ControlCommand {
     SETUP,
     PLAY,
     PAUSE,
+    TEXT,
+    CHAT,
     TEARDOWN
 }

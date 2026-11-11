@@ -49,7 +49,7 @@ public final class TcpConnection implements Closeable {
         return in.readLine();
     }
 
-    public void writeLine(String line) throws IOException {
+    public synchronized void writeLine(String line) throws IOException {
         out.write(line);
         out.write('\n');
         out.flush();

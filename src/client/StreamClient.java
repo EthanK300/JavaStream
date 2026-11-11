@@ -11,11 +11,15 @@ import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Connects as a STREAMER (publishes a join code) or VIEWER (watches by code).
- * Then drives SETUP / PLAY / PAUSE / TEARDOWN. No media loop yet.
+ * Connects as STREAMER or VIEWER. Streamers can push TEXT lines; viewers in
+ * PLAY receive {@code MSG <timestamp> <text>} pushes on the control channel.
  */
 public final class StreamClient implements AutoCloseable {
 
@@ -25,9 +29,12 @@ public final class StreamClient implements AutoCloseable {
     private final NetworkConfig config;
     private final AtomicReference<SessionState> state =
             new AtomicReference<>(SessionState.DISCONNECTED);
+    private final BlockingQueue<String> replies = new LinkedBlockingQueue<>();
+    private final AtomicBoolean readerRunning = new AtomicBoolean(false);
 
     private TcpConnection control;
     private UdpEndpoint media;
+    private Thread readerThread;
     private String sessionId;
     private ClientRole role;
     private String streamCode;
@@ -70,7 +77,9 @@ public final class StreamClient implements AutoCloseable {
                 config.controlPort(),
                 config.connectTimeoutMs());
 
-        String hello = control.readLine();
+        startReader();
+
+        String hello = awaitReply();
         if (hello == null) {
             close();
             throw new IOException("server closed before HELLO");
@@ -81,9 +90,6 @@ public final class StreamClient implements AutoCloseable {
         System.out.println("[client] media UDP " + media.localAddress());
     }
 
-    /**
-     * Register as streamer. If {@code code} is null/blank, a random code is generated.
-     */
     public String stream(String code) throws IOException {
         requireState(SessionState.CONNECTED);
         String useCode = (code == null || code.isBlank()) ? generateCode() : normalizeCode(code);
@@ -118,16 +124,16 @@ public final class StreamClient implements AutoCloseable {
     }
 
     public String setup() throws IOException {
-        requireState(SessionState.JOINED);
+        requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
         String reply = send(ControlCommand.SETUP.name() + " " + media.localPort());
-        if (reply != null && reply.startsWith("OK ")) {
+        if (reply != null && reply.startsWith("OK ") && state.get() == SessionState.JOINED) {
             state.set(SessionState.READY);
         }
         return reply;
     }
 
     public String play() throws IOException {
-        requireState(SessionState.READY, SessionState.PLAYING);
+        requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
         String reply = send(ControlCommand.PLAY.name());
         if (reply != null && reply.startsWith("OK ")) {
             state.set(SessionState.PLAYING);
@@ -136,7 +142,13 @@ public final class StreamClient implements AutoCloseable {
     }
 
     public String pause() throws IOException {
-        requireState(SessionState.PLAYING);
+        requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
+        if (state.get() != SessionState.PLAYING) {
+            // Already muted / never started — treat as paused.
+            state.set(SessionState.READY);
+            System.out.println("[client] already paused");
+            return "OK PAUSE state=READY";
+        }
         String reply = send(ControlCommand.PAUSE.name());
         if (reply != null && reply.startsWith("OK ")) {
             state.set(SessionState.READY);
@@ -144,9 +156,38 @@ public final class StreamClient implements AutoCloseable {
         return reply;
     }
 
+    /**
+     * Streamer-only: publish a text line to playing viewers.
+     */
+    public String sendText(String text) throws IOException {
+        requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
+        if (role != ClientRole.STREAMER) {
+            throw new IllegalStateException("only streamers can send text");
+        }
+        if (text == null || text.isEmpty()) {
+            throw new IllegalArgumentException("text required");
+        }
+        return send(ControlCommand.TEXT.name() + " " + text);
+    }
+
+    /**
+     * Viewer-only: post to the room chat (delivered even to paused viewers).
+     */
+    public String sendChat(String text) throws IOException {
+        requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
+        if (role != ClientRole.VIEWER) {
+            throw new IllegalStateException("only viewers can chat");
+        }
+        if (text == null || text.isEmpty()) {
+            throw new IllegalArgumentException("text required");
+        }
+        return send(ControlCommand.CHAT.name() + " " + text);
+    }
+
     public String teardown() throws IOException {
         if (control == null || !control.isOpen()) {
             state.set(SessionState.CLOSED);
+            stopReader();
             return null;
         }
         String reply = send(ControlCommand.TEARDOWN.name());
@@ -168,12 +209,114 @@ public final class StreamClient implements AutoCloseable {
         return raw.trim().toUpperCase(Locale.ROOT);
     }
 
+    private void startReader() {
+        readerRunning.set(true);
+        readerThread = new Thread(this::readLoop, "control-reader");
+        readerThread.setDaemon(true);
+        readerThread.start();
+    }
+
+    private void stopReader() {
+        readerRunning.set(false);
+        if (readerThread != null) {
+            readerThread.interrupt();
+            readerThread = null;
+        }
+    }
+
+    private void readLoop() {
+        try {
+            while (readerRunning.get() && control != null && control.isOpen()) {
+                String line = control.readLine();
+                if (line == null) {
+                    replies.offer("__EOF__");
+                    break;
+                }
+                if (line.startsWith("MSG ")) {
+                    handleIncomingMsg(line);
+                } else if (line.startsWith("CHATMSG ")) {
+                    handleIncomingChat(line);
+                } else {
+                    replies.offer(line);
+                }
+            }
+        } catch (IOException ex) {
+            if (readerRunning.get()) {
+                replies.offer("__EOF__");
+            }
+        }
+    }
+
+    /**
+     * Stream feed: only show while this viewer is PLAYING.
+     */
+    private void handleIncomingMsg(String line) {
+        if (role != ClientRole.VIEWER) {
+            return;
+        }
+        if (state.get() != SessionState.PLAYING) {
+            return;
+        }
+        // MSG <timestamp> <text...>
+        String rest = line.substring(4).trim();
+        int space = rest.indexOf(' ');
+        if (space < 0) {
+            System.out.println("[stream] " + rest);
+            return;
+        }
+        String timestamp = rest.substring(0, space);
+        String text = rest.substring(space + 1);
+        System.out.println("[stream] " + timestamp + "  " + text);
+    }
+
+    /**
+     * Room chat: always show for viewers (pause does not mute chat).
+     * Format: CHATMSG <timestamp> <fromId> <text...>
+     */
+    private void handleIncomingChat(String line) {
+        if (role != ClientRole.VIEWER) {
+            return;
+        }
+        String rest = line.substring("CHATMSG ".length()).trim();
+        int first = rest.indexOf(' ');
+        if (first < 0) {
+            System.out.println("[chat] " + rest);
+            return;
+        }
+        String timestamp = rest.substring(0, first);
+        String afterTs = rest.substring(first + 1).trim();
+        int second = afterTs.indexOf(' ');
+        if (second < 0) {
+            System.out.println("[chat] " + timestamp + "  " + afterTs);
+            return;
+        }
+        String fromId = afterTs.substring(0, second);
+        String text = afterTs.substring(second + 1);
+        System.out.println("[chat] " + timestamp + "  " + fromId + ": " + text);
+    }
+
     private String send(String line) throws IOException {
         System.out.println("[client] >> " + line);
         control.writeLine(line);
-        String reply = control.readLine();
+        String reply = awaitReply();
         System.out.println("[client] << " + reply);
         return reply;
+    }
+
+    private String awaitReply() throws IOException {
+        try {
+            String reply = replies.poll(30, TimeUnit.SECONDS);
+            if (reply == null) {
+                throw new IOException("timed out waiting for server reply");
+            }
+            if ("__EOF__".equals(reply)) {
+                throw new IOException("connection closed");
+            }
+            return reply;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted waiting for reply", ex);
+        }
     }
 
     private void requireState(SessionState... allowed) {
@@ -197,6 +340,7 @@ public final class StreamClient implements AutoCloseable {
     }
 
     private void closeSockets() {
+        stopReader();
         if (control != null) {
             try {
                 control.close();

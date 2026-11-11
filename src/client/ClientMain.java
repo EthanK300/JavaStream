@@ -12,12 +12,8 @@ import java.io.InputStreamReader;
  * Usage:
  *   java client.ClientMain [streamer|viewer] [code] [serverHost] [controlPort]
  *
- * Examples:
- *   java client.ClientMain streamer
- *   java client.ClientMain streamer AB12CD
- *   java client.ClientMain viewer AB12CD
- *
- * Interactive commands after join: setup | play | pause | teardown | quit
+ * Streamer: type play, then any non-command line to broadcast text to viewers.
+ * Viewer: type play to start receiving; pause stops showing text.
  */
 public final class ClientMain {
 
@@ -54,17 +50,21 @@ public final class ClientMain {
             if (client.role() == ClientRole.STREAMER) {
                 System.out.println("[client] streaming with code=" + client.streamCode()
                         + " — share this code with viewers");
+                System.out.println("[client] commands: play | pause | teardown | quit");
+                System.out.println("[client] any other line is broadcast as stream text to playing viewers");
             } else {
                 System.out.println("[client] watching code=" + client.streamCode());
+                System.out.println("[client] commands: play | pause | teardown | quit");
+                System.out.println("[client] play/pause toggles stream text; any other line goes to room chat");
             }
-            System.out.println("[client] commands: setup | play | pause | teardown | quit");
 
             String line;
             while ((line = stdin.readLine()) != null) {
-                String cmd = line.trim().toLowerCase();
-                if (cmd.isEmpty()) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty()) {
                     continue;
                 }
+                String cmd = trimmed.toLowerCase();
                 switch (cmd) {
                     case "setup" -> client.setup();
                     case "play" -> client.play();
@@ -73,7 +73,13 @@ public final class ClientMain {
                         client.teardown();
                         return;
                     }
-                    default -> System.out.println("[client] unknown command: " + cmd);
+                    default -> {
+                        if (client.role() == ClientRole.STREAMER) {
+                            client.sendText(line);
+                        } else {
+                            client.sendChat(line);
+                        }
+                    }
                 }
             }
         }
@@ -104,7 +110,6 @@ public final class ClientMain {
                 role = parseRole(args[i++]);
             }
             if (args.length > i && !isHostOrPort(args[i], role == null)) {
-                // Could be code, host, or port — treat non-numeric non-role as code if role set
                 if (role != null && !looksLikeHost(args[i]) && !isInt(args[i])) {
                     code = args[i++];
                 }

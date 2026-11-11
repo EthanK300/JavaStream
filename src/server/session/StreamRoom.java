@@ -1,5 +1,7 @@
 package server.session;
 
+import java.io.IOException;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -45,6 +47,47 @@ public final class StreamRoom {
 
     public int viewerCount() {
         return viewers.size();
+    }
+
+    /**
+     * Push a stream text line to viewers currently in PLAYING. Paused viewers are skipped.
+     * @return number of viewers that received the message
+     */
+    public int broadcastText(String text) {
+        String payload = "MSG " + Instant.now() + " " + text;
+        int delivered = 0;
+        for (StreamSession viewer : viewers) {
+            if (viewer.state() != SessionState.PLAYING) {
+                continue;
+            }
+            try {
+                viewer.sendLine(payload);
+                delivered++;
+            } catch (IOException ex) {
+                System.err.println("[room] failed to deliver to "
+                        + viewer.sessionId() + ": " + ex.getMessage());
+            }
+        }
+        return delivered;
+    }
+
+    /**
+     * Room chat: deliver to every viewer in this room, including paused ones.
+     * @return number of viewers that received the message
+     */
+    public int broadcastChat(String fromId, String text) {
+        String payload = "CHATMSG " + Instant.now() + " " + fromId + " " + text;
+        int delivered = 0;
+        for (StreamSession viewer : viewers) {
+            try {
+                viewer.sendLine(payload);
+                delivered++;
+            } catch (IOException ex) {
+                System.err.println("[room] chat failed to "
+                        + viewer.sessionId() + ": " + ex.getMessage());
+            }
+        }
+        return delivered;
     }
 
     public void close() {

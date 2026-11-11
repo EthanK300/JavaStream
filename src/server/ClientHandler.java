@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Owns one accepted TCP control connection and its StreamSession.
- * Clients first claim STREAM or WATCH with a join code, then SETUP/PLAY/…
+ * Clients claim STREAM/WATCH, then PLAY (and optionally SETUP), and streamers
+ * can push TEXT lines to playing viewers.
  */
 public final class ClientHandler implements Runnable {
 
@@ -37,6 +38,7 @@ public final class ClientHandler implements Runnable {
         this.mediaEndpoint = mediaEndpoint;
         this.registry = registry;
         this.session = new StreamSession(UUID.randomUUID().toString());
+        this.session.setOutbound(connection::writeLine);
     }
 
     public StreamSession session() {
@@ -78,6 +80,8 @@ public final class ClientHandler implements Runnable {
             case SETUP -> handleSetup(message.argument());
             case PLAY -> handlePlay();
             case PAUSE -> handlePause();
+            case TEXT -> handleText(message.argument());
+            case CHAT -> handleChat(message.argument());
             case TEARDOWN -> handleTeardown();
             case UNKNOWN -> connection.writeLine("ERR UNKNOWN_COMMAND");
         }
@@ -167,10 +171,6 @@ public final class ClientHandler implements Runnable {
             connection.writeLine("ERR ROLE_REQUIRED");
             return;
         }
-        if (session.state() != SessionState.INIT) {
-            connection.writeLine("ERR INVALID_STATE " + session.state());
-            return;
-        }
         if (room == null || !room.isOpen()) {
             connection.writeLine("ERR STREAM_GONE");
             return;
@@ -232,6 +232,46 @@ public final class ClientHandler implements Runnable {
         }
         connection.writeLine("OK PAUSE role=" + session.role()
                 + " state=" + session.state());
+    }
+
+    private void handleText(String text) throws IOException {
+        if (session.role() != ClientRole.STREAMER) {
+            connection.writeLine("ERR STREAMER_ONLY");
+            return;
+        }
+        if (room == null || !room.isOpen()) {
+            connection.writeLine("ERR STREAM_GONE");
+            return;
+        }
+        if (text == null || text.isEmpty()) {
+            connection.writeLine("ERR EMPTY_TEXT");
+            return;
+        }
+        int delivered = room.broadcastText(text);
+        connection.writeLine("OK TEXT delivered=" + delivered);
+    }
+
+    private void handleChat(String text) throws IOException {
+        if (session.role() != ClientRole.VIEWER) {
+            connection.writeLine("ERR VIEWER_ONLY");
+            return;
+        }
+        if (room == null || !room.isOpen()) {
+            connection.writeLine("ERR STREAM_GONE");
+            return;
+        }
+        if (text == null || text.isEmpty()) {
+            connection.writeLine("ERR EMPTY_CHAT");
+            return;
+        }
+        String fromId = shortId(session.sessionId());
+        int delivered = room.broadcastChat(fromId, text);
+        connection.writeLine("OK CHAT delivered=" + delivered);
+    }
+
+    private static String shortId(String sessionId) {
+        String compact = sessionId.replace("-", "");
+        return compact.length() <= 8 ? compact : compact.substring(0, 8);
     }
 
     private void handleTeardown() throws IOException {
