@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.util.LinkedHashSet;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -46,6 +47,19 @@ public final class ClipPlayback implements AutoCloseable {
     private long lastAudioArrival;
     private long lastVideo = -1;
     private long generation;
+    private long framesCompleted;
+    private long framesDisplayed;
+    private long framesDropped;
+    private long bytesReceived;
+    private long packetsReceived;
+    private long audioSkipped;
+    private long silenceSamples;
+    private long maxSyncErrorMicros;
+    private long statisticsStarted;
+    private long pausedAt;
+    private long pausedNanos;
+    private long lastMediaNanos;
+    private long lastPlaybackNanos;
 
     public ClipPlayback(Consumer<BufferedImage> display) {
         this.display = display;
@@ -62,14 +76,33 @@ public final class ClipPlayback implements AutoCloseable {
             return;
         }
         this.playing = playing;
+        if (statisticsStarted != 0) {
+            if (playing && pausedAt != 0) {
+                pausedNanos += System.nanoTime() - pausedAt;
+                pausedAt = 0;
+            } else if (!playing) {
+                pausedAt = System.nanoTime();
+            }
+        }
         resetBuffer();
+    }
+
+    /** Prepare the sound device before PLAY allows media onto the UDP socket. */
+    public void prepareAudio() {
+        if (claimAudioDevice()) {
+            openAudio();
+        }
     }
 
     public synchronized void accept(AudioPacket packet) {
         if (!playing || closed || !selectClip(packet.clip())) {
             return;
         }
+        bytesReceived += packet.pcm().length;
+        packetsReceived++;
+        lastMediaNanos = System.nanoTime();
         if (nextSample >= 0 && packet.sampleOffset() < nextSample) {
+            audioSkipped++;
             return;
         }
         initializeClock(packet.sampleOffset() * 1_000_000L / AudioPacket.SAMPLE_RATE);
@@ -78,6 +111,7 @@ public final class ClipPlayback implements AutoCloseable {
         // At most half a second of PCM can be waiting in memory.
         while (audio.size() > 50) {
             audio.pollFirstEntry();
+            audioSkipped++;
         }
     }
 
@@ -86,10 +120,14 @@ public final class ClipPlayback implements AutoCloseable {
         if (!playing || closed || !selectClip(incoming)) {
             return;
         }
+        bytesReceived += packet.chunk().length;
+        packetsReceived++;
+        lastMediaNanos = System.nanoTime();
         byte[] jpeg = assembler.accept(packet);
         if (jpeg == null) {
             return;
         }
+        framesCompleted++;
         // Older senders have frame numbers rather than clip timestamps.
         long micros = packet.clip() != null ? packet.position()
                 : Math.max(lastVideo + 1, readyAt == 0 ? 0
@@ -97,8 +135,9 @@ public final class ClipPlayback implements AutoCloseable {
         initializeClock(micros);
         video.put(micros, jpeg);
         // Include the sound device's own output latency as well as network jitter.
-        while (video.size() > 16) {
+        while (video.size() > 32) {
             video.pollFirstEntry();
+            framesDropped++;
         }
     }
 
@@ -117,6 +156,20 @@ public final class ClipPlayback implements AutoCloseable {
         }
         resetBuffer();
         clip = incoming;
+        framesCompleted = 0;
+        framesDisplayed = 0;
+        framesDropped = 0;
+        bytesReceived = 0;
+        packetsReceived = 0;
+        audioSkipped = 0;
+        silenceSamples = 0;
+        maxSyncErrorMicros = 0;
+        statisticsStarted = 0;
+        pausedAt = 0;
+        pausedNanos = 0;
+        lastMediaNanos = 0;
+        lastPlaybackNanos = 0;
+        assembler.resetStatistics();
         return true;
     }
 
@@ -125,6 +178,9 @@ public final class ClipPlayback implements AutoCloseable {
             originMicros = micros;
             originNanos = System.nanoTime() + BUFFER_NANOS;
             readyAt = originNanos;
+            if (statisticsStarted == 0) {
+                statisticsStarted = System.nanoTime();
+            }
         }
     }
 
@@ -144,8 +200,12 @@ public final class ClipPlayback implements AutoCloseable {
     }
 
     private void tick() {
-        if (shouldOpenAudio()) {
-            openAudio();
+        boolean pendingAudio;
+        synchronized (this) {
+            pendingAudio = playing && !audio.isEmpty();
+        }
+        if (pendingAudio) {
+            prepareAudio();
         }
         byte[] jpeg;
         UUID frameClip;
@@ -164,9 +224,22 @@ public final class ClipPlayback implements AutoCloseable {
                 if (!closed && playing && frameGeneration == generation
                         && frameClip.equals(clip) && image != null) {
                     display.accept(image);
+                    framesDisplayed++;
+                    lastPlaybackNanos = System.nanoTime();
+                    if (line != null && nextSample >= 0) {
+                        long audioMicros = (baseSample + line.getLongFramePosition() - baseLineFrame)
+                                * 1_000_000L / AudioPacket.SAMPLE_RATE;
+                        maxSyncErrorMicros = Math.max(maxSyncErrorMicros,
+                                Math.abs(audioMicros - lastVideo));
+                    }
+                } else if (frameGeneration == generation) {
+                    framesDropped++;
                 }
             }
         } catch (IOException ex) {
+            synchronized (this) {
+                framesDropped++;
+            }
             System.err.println("[video] invalid frame: " + ex.getMessage());
         }
     }
@@ -188,14 +261,16 @@ public final class ClipPlayback implements AutoCloseable {
         var frame = video.floorEntry(position);
         if (frame != null && frame.getKey() > lastVideo) {
             lastVideo = frame.getKey();
-            video.headMap(lastVideo, true).clear();
+            var due = video.headMap(lastVideo, true);
+            framesDropped += due.size() - 1;
+            due.clear();
             return frame.getValue();
         }
         return null;
     }
 
-    private synchronized boolean shouldOpenAudio() {
-        if (!closed && playing && !audio.isEmpty() && !deviceAttempted) {
+    private synchronized boolean claimAudioDevice() {
+        if (!closed && !deviceAttempted) {
             deviceAttempted = true;
             return true;
         }
@@ -259,6 +334,10 @@ public final class ClipPlayback implements AutoCloseable {
                     return;
                 }
                 int written = line.write(pcm, 0, pcm.length);
+                lastPlaybackNanos = System.nanoTime();
+                if (missing > 0) {
+                    silenceSamples += written / AudioPacket.BYTES_PER_SAMPLE;
+                }
                 nextSample += written / AudioPacket.BYTES_PER_SAMPLE;
                 if (missing == 0) {
                     audio.pollFirstEntry();
@@ -273,6 +352,21 @@ public final class ClipPlayback implements AutoCloseable {
             audio.clear();
             System.err.println("[audio] playback stopped: " + ex.getMessage());
         }
+    }
+
+    public synchronized String statistics() {
+        long end = pausedAt != 0 ? pausedAt : System.nanoTime();
+        end = Math.min(end, Math.max(lastMediaNanos, lastPlaybackNanos));
+        double seconds = statisticsStarted == 0 ? 0
+                : Math.max(0, end - statisticsStarted - pausedNanos) / 1_000_000_000.0;
+        return String.format(Locale.ROOT,
+                "[receive] display=%.1f FPS payload=%.2f Mbps complete=%d displayed=%d"
+                        + " dropped=%d incomplete=%d packets=%d audioSkipped=%d silence=%.0f ms maxSync=%.0f ms",
+                seconds > 0 ? framesDisplayed / seconds : 0,
+                seconds > 0 ? bytesReceived * 8 / seconds / 1_000_000 : 0,
+                framesCompleted, framesDisplayed, framesDropped, assembler.incompleteFrames(),
+                packetsReceived, audioSkipped, silenceSamples * 1000.0 / AudioPacket.SAMPLE_RATE,
+                maxSyncErrorMicros / 1000.0);
     }
 
     @Override

@@ -9,15 +9,24 @@ import java.util.Map;
 public final class FrameAssembler {
     private final Map<Integer, PartialFrame> frames = new LinkedHashMap<>();
     private long displayed = -1;
+    private long incompleteFrames;
+
+    public long incompleteFrames() {
+        expireOldFrames();
+        return incompleteFrames;
+    }
 
     public void reset() {
         frames.clear();
         displayed = -1;
     }
 
+    public void resetStatistics() {
+        incompleteFrames = 0;
+    }
+
     public byte[] accept(MediaPacket packet) {
-        long now = System.nanoTime();
-        frames.values().removeIf(frame -> now - frame.created > 500_000_000L);
+        expireOldFrames();
         if (packet.frame() <= displayed) {
             return null;
         }
@@ -25,6 +34,7 @@ public final class FrameAssembler {
         if (frame == null) {
             if (frames.size() == 4) {
                 frames.remove(frames.keySet().iterator().next());
+                incompleteFrames++;
             }
             frame = new PartialFrame(packet.frameLength());
             frames.put(packet.frame(), frame);
@@ -39,8 +49,24 @@ public final class FrameAssembler {
             return null;
         }
         displayed = packet.frame();
-        frames.keySet().removeIf(id -> id <= displayed);
+        frames.keySet().removeIf(id -> {
+            if (id < displayed) {
+                incompleteFrames++;
+            }
+            return id <= displayed;
+        });
         return frame.data;
+    }
+
+    private void expireOldFrames() {
+        long now = System.nanoTime();
+        frames.values().removeIf(frame -> {
+            if (now - frame.created > 500_000_000L) {
+                incompleteFrames++;
+                return true;
+            }
+            return false;
+        });
     }
 
     private static final class PartialFrame {

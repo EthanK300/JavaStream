@@ -41,6 +41,7 @@ public final class StreamClient implements AutoCloseable {
     private static final String EOF = "__EOF__";
 
     private final NetworkConfig config;
+    private final int videoFps;
     private final AtomicReference<SessionState> state =
             new AtomicReference<>(SessionState.DISCONNECTED);
     private final BlockingQueue<String> replies = new LinkedBlockingQueue<>();
@@ -63,7 +64,15 @@ public final class StreamClient implements AutoCloseable {
     private volatile ClipPlayback clipPlayback;
 
     public StreamClient(NetworkConfig config) {
+        this(config, VideoSender.DEFAULT_FPS);
+    }
+
+    public StreamClient(NetworkConfig config, int videoFps) {
+        if (videoFps != 15 && videoFps != 30) {
+            throw new IllegalArgumentException("fps must be 15 or 30");
+        }
         this.config = Objects.requireNonNull(config, "config");
+        this.videoFps = videoFps;
     }
 
     public SessionState state() {
@@ -172,6 +181,9 @@ public final class StreamClient implements AutoCloseable {
 
     public String play() throws IOException {
         requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
+        if (clipPlayback != null) {
+            clipPlayback.prepareAudio();
+        }
         if (!mediaSetup) {
             String reply = setup();
             if (!isOk(reply)) {
@@ -226,7 +238,7 @@ public final class StreamClient implements AutoCloseable {
         requireRole(ClientRole.STREAMER, "only streamers can start a video");
         requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
         stopVideo();
-        VideoSender sender = new VideoSender(file);
+        VideoSender sender = new VideoSender(file, videoFps);
         try {
             if (!isOk(play())) {
                 sender.close();
@@ -253,6 +265,17 @@ public final class StreamClient implements AutoCloseable {
     public void openVideoWindow(Runnable onClose) throws Exception {
         if (role == ClientRole.VIEWER && videoWindow == null) {
             videoWindow = new VideoWindow(onClose);
+        }
+    }
+
+    public void printStatistics() {
+        if (role == ClientRole.STREAMER) {
+            System.out.println(videoSender == null ? "[send] no clip started" : videoSender.statistics());
+        } else {
+            ClipPlayback playback = clipPlayback;
+            if (playback != null) {
+                System.out.println(playback.statistics());
+            }
         }
     }
 

@@ -9,6 +9,8 @@ Control traffic (joining, play/pause, chat) uses TCP. Video and audio use UDP.
 The streamer sends JPEG frames and 48 kHz mono PCM audio to the server, which
 relays them to every playing viewer in the room. Viewers buffer media briefly
 and time the pictures against audio playback. Clips without audio also work.
+Video targets 30 FPS at 640 pixels wide. Packets are paced across each frame's
+time slot, and overdue video frames are skipped so the sender can catch up.
 
 ## Requirements
 
@@ -66,6 +68,7 @@ Streamer commands:
 | `pause` / `play` | Pause / resume video, audio and stream text |
 | `chat <message>` | Send to room chat (needed only if the message starts with a command word) |
 | `quit` | End the stream; the room closes and all viewers are disconnected |
+| `stats` | Show target/actual FPS, media payload Mbps, skipped frames and packet count |
 | anything else | Sent to room chat |
 
 ### 3. Viewer
@@ -81,12 +84,13 @@ A video window opens. Type `play` in the terminal to start receiving.
 | `play` / `pause` | Start / pause video, audio and stream text (chat keeps working while paused) |
 | `chat <message>` | Send to room chat (needed only if the message starts with a command word) |
 | `quit` | Leave the room and exit. Closing the video window does the same. |
+| `stats` | Show average display FPS, incomplete/dropped frames, audio skips and timing difference |
 | anything else | Sent to room chat |
 
 ### Client options
 
 ```
-client.ClientMain [streamer|viewer] [CODE] [--host HOST] [--port PORT] [--media-port PORT]
+client.ClientMain [streamer|viewer] [CODE] [--host HOST] [--port PORT] [--media-port PORT] [--fps 15|30]
 ```
 
 | Option | Default | Meaning |
@@ -96,6 +100,14 @@ client.ClientMain [streamer|viewer] [CODE] [--host HOST] [--port PORT] [--media-
 | `--host HOST` | `127.0.0.1` | Server address |
 | `--port PORT` | `8554` | Server TCP control port |
 | `--media-port PORT` | random | Local UDP port for video. Pin it if a firewall needs a fixed port. |
+| `--fps 15\|30` | `30` | Streamer's target video frame rate. Use `15` for a lower-bandwidth stream. |
+
+Type `stats` in either client while streaming to compare performance.
+Frame rates are averages for the current clip, including startup buffering and
+excluding local pauses. Mbps measures audio/video payload, excluding network
+headers. Incomplete frames count pictures for which some chunks arrived but
+reassembly failed. Display counts measure submissions to the video window.
+The 30 FPS setting needs more bandwidth and encoding/decoding work than 15 FPS.
 
 You can also run without make: `java -cp out/client client.ClientMain viewer MYROOM`
 (and `java -cp out/server server.ServerMain` for the server).

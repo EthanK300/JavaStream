@@ -1,6 +1,7 @@
 package client;
 
 import client.net.NetworkConfig;
+import client.media.VideoSender;
 import client.session.ClientRole;
 import common.cli.ArgParser;
 import common.protocol.StreamCode;
@@ -21,7 +22,7 @@ import java.util.concurrent.TimeUnit;
  * Entry point for the stream client.
  *
  * Usage:
- *   java client.ClientMain [streamer|viewer] [CODE] [--host HOST] [--port PORT] [--media-port PORT]
+ *   java client.ClientMain [streamer|viewer] [CODE] [--host HOST] [--port PORT] [--media-port PORT] [--fps 15|30]
  *
  * Streamer: video <path> streams a clip; text <message> publishes stream text.
  * Both roles: non-command lines (or chat <message>) post to room chat.
@@ -32,7 +33,7 @@ public final class ClientMain {
 
     private static final String USAGE =
             "usage: client.ClientMain [streamer|viewer] [CODE]"
-                    + " [--host HOST] [--port PORT] [--media-port PORT]\n"
+                    + " [--host HOST] [--port PORT] [--media-port PORT] [--fps 15|30]\n"
                     + "  CODE: " + StreamCode.describeRule()
                     + " (streamers may omit it to get a generated one)\n"
                     + "  viewers need a graphical display; streaming video needs ffmpeg on PATH";
@@ -73,7 +74,7 @@ public final class ClientMain {
             return 1;
         }
 
-        try (StreamClient client = new StreamClient(options.config)) {
+        try (StreamClient client = new StreamClient(options.config, options.fps)) {
             client.connect();
 
             String joinReply = options.role == ClientRole.STREAMER
@@ -109,6 +110,7 @@ public final class ClientMain {
                     return 1;
                 }
             }
+            System.out.println("  stats            show frame rates, media payload Mbps and dropped frames");
 
             startStdinPump(stdin, input);
             runInputLoop(client, input);
@@ -174,6 +176,7 @@ public final class ClientMain {
                     case "setup" -> client.setup();
                     case "play" -> client.play();
                     case "pause" -> client.pause();
+                    case "stats" -> client.printStatistics();
                     case "chat" -> client.sendChat(rest);
                     case "teardown", "quit", "exit" -> {
                         quit(client);
@@ -220,18 +223,20 @@ public final class ClientMain {
         final ClientRole role;
         final String code;
         final NetworkConfig config;
+        final int fps;
 
-        Options(ClientRole role, String code, NetworkConfig config) {
+        Options(ClientRole role, String code, NetworkConfig config, int fps) {
             this.role = role;
             this.code = code;
             this.config = config;
+            this.fps = fps;
         }
 
         /** @return null when --help was requested */
         static Options parse(String[] args, BufferedReader stdin) throws IOException {
             ArgParser parser = ArgParser.parse(
                     args,
-                    Set.of("host", "port", "media-port"),
+                    Set.of("host", "port", "media-port", "fps"),
                     Set.of("help"),
                     2);
             if (parser.flag("help")) {
@@ -239,6 +244,10 @@ public final class ClientMain {
             }
 
             NetworkConfig defaults = NetworkConfig.defaults();
+            int fps = parser.intValue("fps", VideoSender.DEFAULT_FPS, 15, 30);
+            if (fps != 15 && fps != 30) {
+                throw new IllegalArgumentException("fps must be 15 or 30");
+            }
             NetworkConfig config = new NetworkConfig(
                     parser.host("host", defaults.serverHost()),
                     parser.port("port", defaults.controlPort(), false),
@@ -267,7 +276,7 @@ public final class ClientMain {
                 code = StreamCode.parse(raw).orElseThrow(() -> new IllegalArgumentException(
                         "invalid stream code '" + raw + "' (" + StreamCode.describeRule() + ")"));
             }
-            return new Options(role, code, config);
+            return new Options(role, code, config, fps);
         }
 
         private static String prompt(BufferedReader stdin, String label) throws IOException {
