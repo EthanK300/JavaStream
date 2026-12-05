@@ -23,7 +23,8 @@ import java.util.concurrent.TimeUnit;
  * Usage:
  *   java client.ClientMain [streamer|viewer] [CODE] [--host HOST] [--port PORT] [--media-port PORT]
  *
- * Streamer: video <path> streams a clip; other non-command lines publish text.
+ * Streamer: video <path> streams a clip; text <message> publishes stream text.
+ * Both roles: non-command lines (or chat <message>) post to room chat.
  * Viewer: play/pause controls video and stream text. Room chat stays active.
  * Closing the viewer's video window leaves the room and exits.
  */
@@ -88,15 +89,18 @@ public final class ClientMain {
                 System.out.println("[client] streaming with code=" + client.streamCode()
                         + " — share this code with viewers");
                 System.out.println("[client] commands:");
-                System.out.println("  video <file>   stream a prerecorded clip (requires ffmpeg)");
-                System.out.println("  pause | play   pause / resume the video and stream text");
-                System.out.println("  quit           end the stream and close the room");
-                System.out.println("  anything else is sent as stream text to playing viewers");
+                System.out.println("  video <file>     stream a prerecorded clip (requires ffmpeg)");
+                System.out.println("  text <message>   send stream text to playing viewers");
+                System.out.println("  pause | play     pause / resume the video and stream text");
+                System.out.println("  chat <message>   send to room chat (use when the message starts with a command word)");
+                System.out.println("  quit             end the stream and close the room");
+                System.out.println("  anything else is sent to the room chat");
             } else {
                 System.out.println("[client] watching code=" + client.streamCode());
                 System.out.println("[client] commands:");
-                System.out.println("  play | pause   start / pause the video and stream text");
-                System.out.println("  quit           leave the room (closing the video window does the same)");
+                System.out.println("  play | pause     start / pause the video and stream text");
+                System.out.println("  chat <message>   send to room chat (use when the message starts with a command word)");
+                System.out.println("  quit             leave the room (closing the video window does the same)");
                 System.out.println("  anything else is sent to the room chat");
                 try {
                     client.openVideoWindow(() -> input.offer(WINDOW_CLOSED));
@@ -170,6 +174,7 @@ public final class ClientMain {
                     case "setup" -> client.setup();
                     case "play" -> client.play();
                     case "pause" -> client.pause();
+                    case "chat" -> client.sendChat(rest);
                     case "teardown", "quit", "exit" -> {
                         quit(client);
                         return;
@@ -185,8 +190,8 @@ public final class ClientMain {
                             } catch (IOException ex) {
                                 System.err.println("[video] " + ex.getMessage());
                             }
-                        } else if (client.role() == ClientRole.STREAMER) {
-                            client.sendText(line);
+                        } else if (cmd.equals("text") && client.role() == ClientRole.STREAMER) {
+                            client.sendText(rest);
                         } else {
                             client.sendChat(line);
                         }
