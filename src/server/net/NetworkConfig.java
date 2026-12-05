@@ -1,8 +1,8 @@
 package server.net;
 
 /**
- * Tunables for the stream server's listening sockets.
- * Control traffic uses TCP; media will later ride on UDP.
+ * Tunables for the stream server's listening sockets and rooms.
+ * Control traffic uses TCP; media rides on UDP.
  */
 public final class NetworkConfig {
 
@@ -11,7 +11,9 @@ public final class NetworkConfig {
     public static final int DEFAULT_MEDIA_PORT = 5004;
     public static final int DEFAULT_BACKLOG = 50;
     public static final int DEFAULT_SO_TIMEOUT_MS = 0;
-    public static final int DEFAULT_THREAD_POOL = 32;
+    /** One thread per control connection, so this caps concurrent clients. */
+    public static final int DEFAULT_THREAD_POOL = 256;
+    public static final int DEFAULT_MAX_VIEWERS_PER_ROOM = 32;
 
     private final String bindHost;
     private final int controlPort;
@@ -19,6 +21,7 @@ public final class NetworkConfig {
     private final int backlog;
     private final int soTimeoutMs;
     private final int threadPoolSize;
+    private final int maxViewersPerRoom;
 
     public NetworkConfig(
             String bindHost,
@@ -26,13 +29,15 @@ public final class NetworkConfig {
             int mediaPort,
             int backlog,
             int soTimeoutMs,
-            int threadPoolSize) {
+            int threadPoolSize,
+            int maxViewersPerRoom) {
         this.bindHost = bindHost;
         this.controlPort = controlPort;
         this.mediaPort = mediaPort;
         this.backlog = backlog;
         this.soTimeoutMs = soTimeoutMs;
         this.threadPoolSize = threadPoolSize;
+        this.maxViewersPerRoom = maxViewersPerRoom;
     }
 
     public static NetworkConfig defaults() {
@@ -42,7 +47,8 @@ public final class NetworkConfig {
                 DEFAULT_MEDIA_PORT,
                 DEFAULT_BACKLOG,
                 DEFAULT_SO_TIMEOUT_MS,
-                DEFAULT_THREAD_POOL);
+                DEFAULT_THREAD_POOL,
+                DEFAULT_MAX_VIEWERS_PER_ROOM);
     }
 
     public String bindHost() {
@@ -69,6 +75,10 @@ public final class NetworkConfig {
         return threadPoolSize;
     }
 
+    public int maxViewersPerRoom() {
+        return maxViewersPerRoom;
+    }
+
     @Override
     public String toString() {
         return "NetworkConfig{host=" + bindHost
@@ -76,6 +86,7 @@ public final class NetworkConfig {
                 + ", mediaPort=" + mediaPort
                 + ", backlog=" + backlog
                 + ", soTimeoutMs=" + soTimeoutMs
-                + ", threads=" + threadPoolSize + "}";
+                + ", threads=" + threadPoolSize
+                + ", maxViewersPerRoom=" + maxViewersPerRoom + "}";
     }
 }

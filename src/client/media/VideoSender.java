@@ -1,6 +1,7 @@
 package client.media;
 
-import client.net.UdpEndpoint;
+import common.net.UdpEndpoint;
+import common.protocol.MediaPacket;
 import media.VideoPacket;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -11,6 +12,7 @@ import java.nio.file.Path;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 
 /** FFmpeg decodes the clip to independent JPEG frames, paced at 15 fps. */
 public final class VideoSender implements AutoCloseable {
@@ -28,7 +30,7 @@ public final class VideoSender implements AutoCloseable {
     }
 
     public void stream(UdpEndpoint socket, SocketAddress server, UUID sender,
-            BooleanSupplier playing) {
+            String code, IntSupplier sequence, BooleanSupplier playing) {
         try (var input = new BufferedInputStream(decoder.getInputStream())) {
             long frameId = System.currentTimeMillis() * 1000;
             ByteArrayOutputStream frame = new ByteArrayOutputStream();
@@ -50,7 +52,10 @@ public final class VideoSender implements AutoCloseable {
                     byte[] jpeg = frame.toByteArray();
                     for (int index = 0; index < (jpeg.length + VideoPacket.CHUNK - 1)
                             / VideoPacket.CHUNK; index++) {
-                        socket.send(VideoPacket.encode(sender, frameId, jpeg, index), server);
+                        byte[] payload = VideoPacket.encode(sender, frameId, jpeg, index);
+                        MediaPacket packet = new MediaPacket(code, sequence.getAsInt(),
+                                System.currentTimeMillis(), payload);
+                        socket.send(packet.encode(), server);
                         // Spread the packet burst to reduce receiver socket overruns.
                         Thread.sleep(1);
                     }

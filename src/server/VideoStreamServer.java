@@ -1,16 +1,13 @@
 package server;
 
+import common.net.TcpConnection;
+import common.net.UdpEndpoint;
+import server.media.MediaRelay;
 import server.net.NetworkConfig;
-import server.net.TcpConnection;
-import server.net.UdpEndpoint;
 import server.session.StreamRegistry;
-import server.session.StreamSession;
-import server.session.SessionState;
-import media.VideoPacket;
 
 import java.io.IOException;
 import java.net.InetAddress;
-import java.net.DatagramPacket;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
@@ -21,21 +18,24 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Accepts TCP control connections and shares one UDP media endpoint
- * for relaying JPEG video chunks. Blocks in {@link #start()} until stopped.
+ * Accepts TCP control connections and runs a {@link MediaRelay} on one shared
+ * UDP media endpoint. Blocks in {@link #start()} until stopped.
  */
 public final class VideoStreamServer implements AutoCloseable {
 
     private final NetworkConfig config;
-    private final StreamRegistry registry = new StreamRegistry();
+    private final StreamRegistry registry;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean stopped = new AtomicBoolean(false);
 
     private ServerSocket controlServer;
     private UdpEndpoint mediaEndpoint;
     private ExecutorService clientPool;
+    private Thread relayThread;
 
     public VideoStreamServer(NetworkConfig config) {
         this.config = Objects.requireNonNull(config, "config");
+        this.registry = new StreamRegistry(config.maxViewersPerRoom());
     }
 
     public NetworkConfig config() {
@@ -55,14 +55,13 @@ public final class VideoStreamServer implements AutoCloseable {
 
         mediaEndpoint = UdpEndpoint.bind(config.bindHost(), config.mediaPort());
         clientPool = Executors.newFixedThreadPool(config.threadPoolSize());
+        relayThread = new Thread(new MediaRelay(mediaEndpoint, registry), "media-relay");
+        relayThread.setDaemon(true);
+        relayThread.start();
 
         System.out.println("[server] control TCP  " + controlServer.getLocalSocketAddress());
         System.out.println("[server] media   UDP  " + mediaEndpoint.localAddress());
         System.out.println("[server] " + config);
-
-        Thread mediaRelay = new Thread(this::relayMedia, "media-relay");
-        mediaRelay.setDaemon(true);
-        mediaRelay.start();
 
         try {
             acceptLoop();
@@ -94,30 +93,6 @@ public final class VideoStreamServer implements AutoCloseable {
         }
     }
 
-    private void relayMedia() {
-        byte[] buffer = new byte[VideoPacket.MAX_PACKET + 1];
-        while (running.get()) {
-            try {
-                DatagramPacket datagram = mediaEndpoint.receive(buffer);
-                VideoPacket packet = VideoPacket.decode(datagram);
-                if (packet == null) {
-                    continue;
-                }
-                registry.findStreamer(packet.sender().toString()).ifPresent(room -> {
-                    StreamSession streamer = room.streamer();
-                    if (streamer.state() == SessionState.PLAYING
-                            && datagram.getSocketAddress().equals(streamer.clientMediaAddress())) {
-                        room.relayVideo(buffer, datagram.getLength(), mediaEndpoint);
-                    }
-                });
-            } catch (IOException ex) {
-                if (running.get()) {
-                    System.err.println("[server] media receive failed: " + ex.getMessage());
-                }
-            }
-        }
-    }
-
     public void stop() {
         running.set(false);
         closeQuietly();
@@ -130,6 +105,9 @@ public final class VideoStreamServer implements AutoCloseable {
     }
 
     private void closeQuietly() {
+        if (!stopped.compareAndSet(false, true)) {
+            return;
+        }
         if (controlServer != null && !controlServer.isClosed()) {
             try {
                 controlServer.close();

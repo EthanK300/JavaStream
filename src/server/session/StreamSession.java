@@ -1,13 +1,14 @@
 package server.session;
 
 import java.io.IOException;
-import java.net.SocketAddress;
+import java.net.InetSocketAddress;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Per-client session bookkeeping: role, stream code, state, media address,
- * and an outbound sink for server-pushed lines (e.g. text to viewers).
+ * an outbound sink for server-pushed lines, and a hook fired when the
+ * session's room is closed out from under it.
  */
 public final class StreamSession {
 
@@ -16,14 +17,19 @@ public final class StreamSession {
         void sendLine(String line) throws IOException;
     }
 
+    @FunctionalInterface
+    public interface RoomClosedListener {
+        void onRoomClosed(String code);
+    }
+
     private final String sessionId;
     private final AtomicReference<SessionState> state =
             new AtomicReference<>(SessionState.INIT);
     private volatile ClientRole role = ClientRole.NONE;
     private volatile String streamCode;
-    private volatile SocketAddress clientMediaAddress;
-    private volatile int clientMediaPort = -1;
+    private volatile InetSocketAddress clientMediaAddress;
     private volatile Outbound outbound;
+    private volatile RoomClosedListener roomClosedListener;
 
     public StreamSession(String sessionId) {
         this.sessionId = Objects.requireNonNull(sessionId, "sessionId");
@@ -45,16 +51,16 @@ public final class StreamSession {
         return streamCode;
     }
 
-    public SocketAddress clientMediaAddress() {
+    public InetSocketAddress clientMediaAddress() {
         return clientMediaAddress;
-    }
-
-    public int clientMediaPort() {
-        return clientMediaPort;
     }
 
     public void setOutbound(Outbound outbound) {
         this.outbound = outbound;
+    }
+
+    public void setRoomClosedListener(RoomClosedListener listener) {
+        this.roomClosedListener = listener;
     }
 
     public void sendLine(String line) throws IOException {
@@ -63,6 +69,13 @@ public final class StreamSession {
             throw new IOException("no outbound sink for session " + sessionId);
         }
         sink.sendLine(line);
+    }
+
+    void notifyRoomClosed(String code) {
+        RoomClosedListener listener = roomClosedListener;
+        if (listener != null) {
+            listener.onRoomClosed(code);
+        }
     }
 
     public boolean claimRole(ClientRole role, String streamCode) {
@@ -78,13 +91,15 @@ public final class StreamSession {
         return true;
     }
 
-    public boolean setup(SocketAddress mediaAddress, int mediaPort) {
+    public boolean setup(InetSocketAddress mediaAddress) {
         if (role == ClientRole.NONE) {
             return false;
         }
-        this.clientMediaAddress = mediaAddress;
-        this.clientMediaPort = mediaPort;
         SessionState current = state.get();
+        if (current == SessionState.CLOSED) {
+            return false;
+        }
+        this.clientMediaAddress = mediaAddress;
         if (current == SessionState.PLAYING) {
             return true;
         }
@@ -117,7 +132,6 @@ public final class StreamSession {
     public boolean pause() {
         SessionState current = state.get();
         if (current == SessionState.READY || current == SessionState.INIT) {
-            // Already not playing.
             return state.compareAndSet(current, SessionState.READY) || state.get() == SessionState.READY;
         }
         return state.compareAndSet(SessionState.PLAYING, SessionState.READY);
@@ -126,8 +140,8 @@ public final class StreamSession {
     public void close() {
         state.set(SessionState.CLOSED);
         clientMediaAddress = null;
-        clientMediaPort = -1;
         outbound = null;
+        roomClosedListener = null;
     }
 
     @Override
@@ -136,6 +150,6 @@ public final class StreamSession {
                 + ", role=" + role
                 + ", code=" + streamCode
                 + ", state=" + state.get()
-                + ", mediaPort=" + clientMediaPort + "}";
+                + ", media=" + clientMediaAddress + "}";
     }
 }

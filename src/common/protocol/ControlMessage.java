@@ -1,14 +1,14 @@
-package server.protocol;
+package common.protocol;
 
 import java.util.Objects;
 
 /**
- * Minimal parsed control line: command + optional argument.
+ * Parsed control line: command + optional argument.
  * Example wire forms:
+ *   STREAM ABCD12
  *   SETUP 5006
  *   PLAY
- *   PAUSE
- *   TEARDOWN
+ *   TEXT hello viewers
  */
 public final class ControlMessage {
 
@@ -28,6 +28,14 @@ public final class ControlMessage {
         return argument;
     }
 
+    /** True if the argument presence matches what the command expects. */
+    public boolean hasValidArity() {
+        if (command == ControlCommand.UNKNOWN) {
+            return true;
+        }
+        return command.requiresArgument() == (argument != null);
+    }
+
     public static ControlMessage parseLine(String line) {
         if (line == null || line.isBlank()) {
             return new ControlMessage(ControlCommand.UNKNOWN, null);
@@ -44,10 +52,12 @@ public final class ControlMessage {
                 arg.isEmpty() ? null : arg);
     }
 
+    public String toWire() {
+        return argument == null ? command.name() : command.name() + " " + argument;
+    }
+
     @Override
     public String toString() {
-        return argument == null
-                ? command.name()
-                : command.name() + " " + argument;
+        return toWire();
     }
 }

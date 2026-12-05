@@ -1,9 +1,12 @@
 package server;
 
-import server.net.TcpConnection;
-import server.net.UdpEndpoint;
-import server.protocol.ControlCommand;
-import server.protocol.ControlMessage;
+import common.cli.ArgParser;
+import common.net.TcpConnection;
+import common.net.UdpEndpoint;
+import common.protocol.ControlCommand;
+import common.protocol.ControlMessage;
+import common.protocol.Protocol;
+import common.protocol.StreamCode;
 import server.session.ClientRole;
 import server.session.SessionState;
 import server.session.StreamRegistry;
@@ -19,7 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Owns one accepted TCP control connection and its StreamSession.
  * Clients claim STREAM/WATCH, then PLAY (and optionally SETUP), and streamers
- * can push TEXT lines to playing viewers.
+ * can push TEXT lines to playing viewers. When a streamer leaves, its room is
+ * closed and every viewer is sent END and disconnected.
  */
 public final class ClientHandler implements Runnable {
 
@@ -39,6 +43,7 @@ public final class ClientHandler implements Runnable {
         this.registry = registry;
         this.session = new StreamSession(UUID.randomUUID().toString());
         this.session.setOutbound(connection::writeLine);
+        this.session.setRoomClosedListener(this::onRoomClosed);
     }
 
     public StreamSession session() {
@@ -64,16 +69,22 @@ public final class ClientHandler implements Runnable {
                 System.err.println("[handler] I/O error from " + peer + ": " + ex.getMessage());
             }
         } finally {
-            shutdown();
             System.out.println("[handler] disconnected " + peer
                     + " session=" + session.sessionId()
                     + " role=" + session.role()
                     + " code=" + session.streamCode());
+            shutdown();
         }
     }
 
     private void handle(ControlMessage message) throws IOException {
         ControlCommand cmd = message.command();
+        if (!message.hasValidArity()) {
+            connection.writeLine(cmd.requiresArgument()
+                    ? "ERR MISSING_ARGUMENT " + cmd
+                    : "ERR UNEXPECTED_ARGUMENT " + cmd);
+            return;
+        }
         switch (cmd) {
             case STREAM -> handleStream(message.argument());
             case WATCH -> handleWatch(message.argument());
@@ -87,114 +98,118 @@ public final class ClientHandler implements Runnable {
         }
     }
 
-    private void handleStream(String codeArg) throws IOException {
+    private boolean requireNoRole() throws IOException {
         if (session.role() != ClientRole.NONE) {
             connection.writeLine("ERR ROLE_ALREADY_SET " + session.role());
-            return;
+            return false;
         }
         if (session.state() != SessionState.INIT) {
             connection.writeLine("ERR INVALID_STATE " + session.state());
-            return;
+            return false;
         }
-        if (codeArg == null || codeArg.isBlank()) {
-            connection.writeLine("ERR STREAM_REQUIRES_CODE");
-            return;
-        }
+        return true;
+    }
 
-        String code = StreamRegistry.normalizeCode(codeArg);
-        if (!StreamRegistry.isValidCode(code)) {
+    private StreamRoom requireOpenRoom() throws IOException {
+        if (session.role() == ClientRole.NONE) {
+            connection.writeLine("ERR ROLE_REQUIRED");
+            return null;
+        }
+        StreamRoom current = room;
+        if (current == null || !current.isOpen()) {
+            connection.writeLine("ERR STREAM_GONE");
+            return null;
+        }
+        return current;
+    }
+
+    private void handleStream(String codeArg) throws IOException {
+        if (!requireNoRole()) {
+            return;
+        }
+        Optional<String> code = StreamCode.parse(codeArg);
+        if (code.isEmpty()) {
             connection.writeLine("ERR BAD_CODE");
             return;
         }
-        if (registry.isCodeTaken(code)) {
+        Optional<StreamRoom> created = registry.createRoom(code.get(), session);
+        if (created.isEmpty()) {
             connection.writeLine("ERR CODE_TAKEN");
             return;
         }
-        if (!session.claimRole(ClientRole.STREAMER, code)) {
+        if (!session.claimRole(ClientRole.STREAMER, code.get())) {
+            registry.removeRoom(created.get());
             connection.writeLine("ERR ROLE_CLAIM_FAILED");
             return;
         }
-
-        Optional<StreamRoom> created = registry.createRoom(code, session);
-        if (created.isEmpty()) {
-            connection.writeLine("ERR CODE_TAKEN");
-            running.set(false);
-            connection.close();
-            return;
-        }
         room = created.get();
-        System.out.println("[handler] STREAMER code=" + code + " session=" + session.sessionId());
-        connection.writeLine("OK STREAM role=STREAMER code=" + code
-                + " session=" + session.sessionId());
+        System.out.println("[handler] STREAMER code=" + code.get() + " session=" + session.sessionId());
+        connection.writeLine("OK STREAM role=STREAMER code=" + code.get()
+                + " session=" + session.sessionId()
+                + " maxViewers=" + room.maxViewers());
     }
 
     private void handleWatch(String codeArg) throws IOException {
-        if (session.role() != ClientRole.NONE) {
-            connection.writeLine("ERR ROLE_ALREADY_SET " + session.role());
+        if (!requireNoRole()) {
             return;
         }
-        if (session.state() != SessionState.INIT) {
-            connection.writeLine("ERR INVALID_STATE " + session.state());
+        Optional<String> code = StreamCode.parse(codeArg);
+        if (code.isEmpty()) {
+            connection.writeLine("ERR BAD_CODE");
             return;
         }
-        if (codeArg == null || codeArg.isBlank()) {
-            connection.writeLine("ERR WATCH_REQUIRES_CODE");
-            return;
-        }
-
-        String code = StreamRegistry.normalizeCode(codeArg);
-        Optional<StreamRoom> found = registry.findOpenRoom(code);
+        Optional<StreamRoom> found = registry.findOpenRoom(code.get());
         if (found.isEmpty()) {
             connection.writeLine("ERR UNKNOWN_CODE");
             return;
         }
         StreamRoom target = found.get();
-        if (!session.claimRole(ClientRole.VIEWER, target.code())) {
-            connection.writeLine("ERR ROLE_CLAIM_FAILED");
-            return;
+        switch (target.addViewer(session)) {
+            case FULL -> {
+                connection.writeLine("ERR ROOM_FULL max=" + target.maxViewers());
+                return;
+            }
+            case CLOSED -> {
+                connection.writeLine("ERR STREAM_CLOSED");
+                return;
+            }
+            case JOINED -> { }
         }
-        if (!target.addViewer(session)) {
-            connection.writeLine("ERR STREAM_CLOSED");
+        if (!session.claimRole(ClientRole.VIEWER, target.code())) {
+            target.removeViewer(session);
+            connection.writeLine("ERR ROLE_CLAIM_FAILED");
             return;
         }
         room = target;
         System.out.println("[handler] VIEWER code=" + target.code()
                 + " session=" + session.sessionId()
-                + " viewers=" + target.viewerCount());
+                + " viewers=" + target.viewerCount() + "/" + target.maxViewers());
         connection.writeLine("OK WATCH role=VIEWER code=" + target.code()
                 + " session=" + session.sessionId()
                 + " viewers=" + target.viewerCount());
     }
 
     private void handleSetup(String argument) throws IOException {
-        if (session.role() == ClientRole.NONE) {
-            connection.writeLine("ERR ROLE_REQUIRED");
+        StreamRoom current = requireOpenRoom();
+        if (current == null) {
             return;
         }
-        if (room == null || !room.isOpen()) {
-            connection.writeLine("ERR STREAM_GONE");
-            return;
-        }
-        if (argument == null) {
-            connection.writeLine("ERR SETUP_REQUIRES_CLIENT_MEDIA_PORT");
-            return;
-        }
-
         int clientPort;
         try {
-            clientPort = Integer.parseInt(argument.trim());
-        } catch (NumberFormatException ex) {
-            connection.writeLine("ERR BAD_PORT");
-            return;
-        }
-        if (clientPort < 1 || clientPort > 65535) {
+            clientPort = ArgParser.parseInt("port", argument, 1, 65535);
+        } catch (IllegalArgumentException ex) {
             connection.writeLine("ERR BAD_PORT");
             return;
         }
 
         InetSocketAddress mediaAddr = new InetSocketAddress(
                 connection.remoteSocketAddress().getAddress(), clientPort);
-        if (!session.setup(mediaAddr, clientPort)) {
+        if (session.role() == ClientRole.STREAMER
+                && !registry.bindStreamerMedia(current, mediaAddr)) {
+            connection.writeLine("ERR MEDIA_ADDRESS_IN_USE");
+            return;
+        }
+        if (!session.setup(mediaAddr)) {
             connection.writeLine("ERR SETUP_FAILED");
             return;
         }
@@ -205,12 +220,7 @@ public final class ClientHandler implements Runnable {
     }
 
     private void handlePlay() throws IOException {
-        if (session.role() == ClientRole.NONE) {
-            connection.writeLine("ERR ROLE_REQUIRED");
-            return;
-        }
-        if (room == null || !room.isOpen()) {
-            connection.writeLine("ERR STREAM_GONE");
+        if (requireOpenRoom() == null) {
             return;
         }
         if (!session.play()) {
@@ -239,15 +249,15 @@ public final class ClientHandler implements Runnable {
             connection.writeLine("ERR STREAMER_ONLY");
             return;
         }
-        if (room == null || !room.isOpen()) {
-            connection.writeLine("ERR STREAM_GONE");
+        StreamRoom current = requireOpenRoom();
+        if (current == null) {
             return;
         }
-        if (text == null || text.isEmpty()) {
-            connection.writeLine("ERR EMPTY_TEXT");
+        if (!Protocol.isValidMessage(text)) {
+            connection.writeLine("ERR BAD_TEXT");
             return;
         }
-        int delivered = room.broadcastText(text);
+        int delivered = current.broadcastText(text);
         connection.writeLine("OK TEXT delivered=" + delivered);
     }
 
@@ -256,16 +266,16 @@ public final class ClientHandler implements Runnable {
             connection.writeLine("ERR VIEWER_ONLY");
             return;
         }
-        if (room == null || !room.isOpen()) {
-            connection.writeLine("ERR STREAM_GONE");
+        StreamRoom current = requireOpenRoom();
+        if (current == null) {
             return;
         }
-        if (text == null || text.isEmpty()) {
-            connection.writeLine("ERR EMPTY_CHAT");
+        if (!Protocol.isValidMessage(text)) {
+            connection.writeLine("ERR BAD_TEXT");
             return;
         }
         String fromId = shortId(session.sessionId());
-        int delivered = room.broadcastChat(fromId, text);
+        int delivered = current.broadcastChat(fromId, text);
         connection.writeLine("OK CHAT delivered=" + delivered);
     }
 
@@ -276,27 +286,43 @@ public final class ClientHandler implements Runnable {
 
     private void handleTeardown() throws IOException {
         connection.writeLine("OK TEARDOWN");
-        running.set(false);
-        leaveRoom();
-        session.close();
-        connection.close();
+        shutdown();
+    }
+
+    /**
+     * Invoked (from the streamer's thread) when this viewer's room is closed.
+     */
+    private void onRoomClosed(String code) {
+        room = null;
+        try {
+            connection.writeLine(Protocol.PUSH_END + " code=" + code + " reason=STREAMER_LEFT");
+        } catch (IOException ignored) {
+            // viewer already gone
+        }
+        System.out.println("[handler] evicting viewer session=" + session.sessionId()
+                + " code=" + code);
+        shutdown();
     }
 
     private void leaveRoom() {
-        if (room == null) {
+        StreamRoom current = room;
+        room = null;
+        if (current == null) {
             return;
         }
         if (session.role() == ClientRole.STREAMER) {
-            registry.removeRoom(session.streamCode());
-            System.out.println("[handler] room closed code=" + session.streamCode());
+            System.out.println("[handler] closing room code=" + current.code()
+                    + " viewers=" + current.viewerCount());
+            registry.removeRoom(current);
         } else if (session.role() == ClientRole.VIEWER) {
-            room.removeViewer(session);
+            current.removeViewer(session);
         }
-        room = null;
     }
 
     public void shutdown() {
-        running.set(false);
+        if (!running.getAndSet(false)) {
+            return;
+        }
         leaveRoom();
         session.close();
         try {
