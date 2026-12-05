@@ -85,4 +85,10 @@ public final class StreamRegistry {
             room.close();
         }
     }
+
+    public Optional<StreamRoom> findStreamer(String sessionId) {
+        return rooms.values().stream()
+                .filter(room -> room.isOpen() && room.streamer().sessionId().equals(sessionId))
+                .findFirst();
+    }
 }

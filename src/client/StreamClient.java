@@ -8,6 +8,16 @@ import client.session.ClientRole;
 import client.session.SessionState;
 
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
+import java.net.InetSocketAddress;
+import java.net.DatagramPacket;
+import java.nio.file.Path;
+import java.util.UUID;
+import javax.imageio.ImageIO;
+import client.media.FrameAssembler;
+import client.media.VideoSender;
+import client.media.VideoWindow;
+import media.VideoPacket;
 import java.security.SecureRandom;
 import java.util.Locale;
 import java.util.Objects;
@@ -38,6 +48,11 @@ public final class StreamClient implements AutoCloseable {
     private String sessionId;
     private ClientRole role;
     private String streamCode;
+    private InetSocketAddress mediaServer;
+    private VideoSender videoSender;
+    private Thread videoThread;
+    private VideoWindow videoWindow;
+    private boolean mediaSetup;
 
     public StreamClient(NetworkConfig config) {
         this.config = Objects.requireNonNull(config, "config");
@@ -85,6 +100,11 @@ public final class StreamClient implements AutoCloseable {
             throw new IOException("server closed before HELLO");
         }
         sessionId = extractField(hello, "session=");
+        String port = extractField(hello, "mediaPort=");
+        if (port != null) {
+            mediaServer = new InetSocketAddress(control.remoteSocketAddress().getAddress(),
+                    Integer.parseInt(port));
+        }
         state.set(SessionState.CONNECTED);
         System.out.println("[client] " + hello);
         System.out.println("[client] media UDP " + media.localAddress());
@@ -126,6 +146,9 @@ public final class StreamClient implements AutoCloseable {
     public String setup() throws IOException {
         requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
         String reply = send(ControlCommand.SETUP.name() + " " + media.localPort());
+        if (reply != null && reply.startsWith("OK ")) {
+            mediaSetup = true;
+        }
         if (reply != null && reply.startsWith("OK ") && state.get() == SessionState.JOINED) {
             state.set(SessionState.READY);
         }
@@ -134,11 +157,89 @@ public final class StreamClient implements AutoCloseable {
 
     public String play() throws IOException {
         requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
+        if (!mediaSetup) {
+            String setupReply = setup();
+            if (!setupReply.startsWith("OK ")) {
+                return setupReply;
+            }
+        }
         String reply = send(ControlCommand.PLAY.name());
         if (reply != null && reply.startsWith("OK ")) {
             state.set(SessionState.PLAYING);
         }
         return reply;
+    }
+
+    /** Start a clip on the existing UDP socket while the CLI continues handling chat. */
+    public void video(Path file) throws IOException {
+        if (role != ClientRole.STREAMER) {
+            throw new IllegalStateException("only streamers can start a video");
+        }
+        if (mediaServer == null) {
+            throw new IOException("server did not advertise a media port");
+        }
+        stopVideo();
+        VideoSender sender = new VideoSender(file);
+        try {
+            String reply = play();
+            if (!reply.startsWith("OK ")) {
+                sender.close();
+                return;
+            }
+        } catch (IOException | RuntimeException ex) {
+            sender.close();
+            throw ex;
+        }
+        videoSender = sender;
+        UdpEndpoint socket = media;
+        Thread thread = new Thread(() -> sender.stream(socket, mediaServer,
+                UUID.fromString(sessionId), () -> state.get() == SessionState.PLAYING),
+                "video-sender");
+        thread.setDaemon(true);
+        videoThread = thread;
+        thread.start();
+        System.out.println("[video] streaming " + file);
+    }
+
+    public void openVideoWindow() throws Exception {
+        if (role != ClientRole.VIEWER || videoWindow != null) {
+            return;
+        }
+        videoWindow = new VideoWindow();
+        VideoWindow window = videoWindow;
+        UdpEndpoint socket = media;
+        Thread thread = new Thread(() -> receiveVideo(socket, window), "video-receiver");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void receiveVideo(UdpEndpoint socket, VideoWindow window) {
+        FrameAssembler assembler = new FrameAssembler();
+        byte[] buffer = new byte[VideoPacket.MAX_PACKET + 1];
+        try {
+            while (!socket.isClosed()) {
+                DatagramPacket datagram = socket.receive(buffer);
+                if (!datagram.getSocketAddress().equals(mediaServer)
+                        || state.get() != SessionState.PLAYING) {
+                    continue;
+                }
+                VideoPacket packet = VideoPacket.decode(datagram);
+                if (packet == null) {
+                    continue;
+                }
+                byte[] jpeg = assembler.accept(packet);
+                if (jpeg != null) {
+                    var image = ImageIO.read(new ByteArrayInputStream(jpeg));
+                    if (image != null) {
+                        window.display(image);
+                    }
+                }
+            }
+        } catch (IOException ex) {
+            if (!socket.isClosed()) {
+                System.err.println("[video] receive failed: " + ex.getMessage());
+            }
+        }
     }
 
     public String pause() throws IOException {
@@ -340,6 +441,10 @@ public final class StreamClient implements AutoCloseable {
     }
 
     private void closeSockets() {
+        stopVideo();
+        if (videoWindow != null) {
+            videoWindow.close();
+        }
         stopReader();
         if (control != null) {
             try {
@@ -352,6 +457,20 @@ public final class StreamClient implements AutoCloseable {
         if (media != null) {
             media.close();
             media = null;
+        }
+    }
+
+    private void stopVideo() {
+        if (videoSender != null) {
+            videoSender.close();
+        }
+        if (videoThread != null) {
+            videoThread.interrupt();
+            try {
+                videoThread.join(2000);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

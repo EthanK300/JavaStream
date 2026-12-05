@@ -7,8 +7,9 @@ CLIENT_OUT  := $(OUT_DIR)/client
 SERVER_MAIN := server.ServerMain
 CLIENT_MAIN := client.ClientMain
 
-SERVER_SOURCES := $(shell find $(SERVER_SRC) -name '*.java' 2>/dev/null)
-CLIENT_SOURCES := $(shell find $(CLIENT_SRC) -name '*.java' 2>/dev/null)
+SHARED_SOURCES := $(shell find $(SRC_DIR)/media -name '*.java' 2>/dev/null)
+SERVER_SOURCES := $(shell find $(SERVER_SRC) -name '*.java' 2>/dev/null) $(SHARED_SOURCES)
+CLIENT_SOURCES := $(shell find $(CLIENT_SRC) -name '*.java' 2>/dev/null) $(SHARED_SOURCES)
 
 .PHONY: all server client clean run-server run-client
 

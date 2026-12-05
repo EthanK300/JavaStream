@@ -1,6 +1,8 @@
 package server.session;
 
 import java.io.IOException;
+import java.net.SocketAddress;
+import server.net.UdpEndpoint;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Set;
@@ -93,5 +95,19 @@ public final class StreamRoom {
     public void close() {
         open = false;
         viewers.clear();
+    }
+
+    public void relayVideo(byte[] data, int length, UdpEndpoint endpoint) {
+        for (StreamSession viewer : viewers) {
+            SocketAddress destination = viewer.clientMediaAddress();
+            if (viewer.state() != SessionState.PLAYING || destination == null) {
+                continue;
+            }
+            try {
+                endpoint.send(data, 0, length, destination);
+            } catch (IOException ex) {
+                System.err.println("[room] video delivery failed: " + ex.getMessage());
+            }
+        }
     }
 }

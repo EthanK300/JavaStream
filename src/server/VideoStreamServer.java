@@ -4,9 +4,13 @@ import server.net.NetworkConfig;
 import server.net.TcpConnection;
 import server.net.UdpEndpoint;
 import server.session.StreamRegistry;
+import server.session.StreamSession;
+import server.session.SessionState;
+import media.VideoPacket;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.DatagramPacket;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
@@ -18,7 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Accepts TCP control connections and shares one UDP media endpoint
- * for future packet delivery. Blocks in {@link #start()} until stopped.
+ * for relaying JPEG video chunks. Blocks in {@link #start()} until stopped.
  */
 public final class VideoStreamServer implements AutoCloseable {
 
@@ -56,6 +60,10 @@ public final class VideoStreamServer implements AutoCloseable {
         System.out.println("[server] media   UDP  " + mediaEndpoint.localAddress());
         System.out.println("[server] " + config);
 
+        Thread mediaRelay = new Thread(this::relayMedia, "media-relay");
+        mediaRelay.setDaemon(true);
+        mediaRelay.start();
+
         try {
             acceptLoop();
         } finally {
@@ -81,6 +89,30 @@ public final class VideoStreamServer implements AutoCloseable {
             } catch (IOException ex) {
                 if (running.get()) {
                     System.err.println("[server] accept I/O: " + ex.getMessage());
+                }
+            }
+        }
+    }
+
+    private void relayMedia() {
+        byte[] buffer = new byte[VideoPacket.MAX_PACKET + 1];
+        while (running.get()) {
+            try {
+                DatagramPacket datagram = mediaEndpoint.receive(buffer);
+                VideoPacket packet = VideoPacket.decode(datagram);
+                if (packet == null) {
+                    continue;
+                }
+                registry.findStreamer(packet.sender().toString()).ifPresent(room -> {
+                    StreamSession streamer = room.streamer();
+                    if (streamer.state() == SessionState.PLAYING
+                            && datagram.getSocketAddress().equals(streamer.clientMediaAddress())) {
+                        room.relayVideo(buffer, datagram.getLength(), mediaEndpoint);
+                    }
+                });
+            } catch (IOException ex) {
+                if (running.get()) {
+                    System.err.println("[server] media receive failed: " + ex.getMessage());
                 }
             }
         }

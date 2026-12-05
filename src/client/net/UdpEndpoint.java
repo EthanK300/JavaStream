@@ -55,6 +55,10 @@ public final class UdpEndpoint implements Closeable {
         return socket.isClosed();
     }
 
+    public void send(byte[] data, SocketAddress destination) throws IOException {
+        socket.send(new DatagramPacket(data, data.length, destination));
+    }
+
     @Override
     public void close() {
         socket.close();

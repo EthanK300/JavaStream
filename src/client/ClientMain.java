@@ -5,6 +5,7 @@ import client.session.ClientRole;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.nio.file.Path;
 
 /**
  * Entry point for the stream client.
@@ -12,8 +13,8 @@ import java.io.InputStreamReader;
  * Usage:
  *   java client.ClientMain [streamer|viewer] [code] [serverHost] [controlPort]
  *
- * Streamer: type play, then any non-command line to broadcast text to viewers.
- * Viewer: type play to start receiving; pause stops showing text.
+ * Streamer: video <path> streams a clip; other non-command lines publish text.
+ * Viewer: play/pause controls video and stream text. Room chat stays active.
  */
 public final class ClientMain {
 
@@ -52,10 +53,12 @@ public final class ClientMain {
                         + " — share this code with viewers");
                 System.out.println("[client] commands: play | pause | teardown | quit");
                 System.out.println("[client] any other line is broadcast as stream text to playing viewers");
+                System.out.println("[client] video <file path> starts a prerecorded clip (requires FFmpeg)");
             } else {
                 System.out.println("[client] watching code=" + client.streamCode());
                 System.out.println("[client] commands: play | pause | teardown | quit");
-                System.out.println("[client] play/pause toggles stream text; any other line goes to room chat");
+                System.out.println("[client] play/pause toggles video and stream text; any other line goes to room chat");
+                client.openVideoWindow();
             }
 
             String line;
@@ -65,6 +68,18 @@ public final class ClientMain {
                     continue;
                 }
                 String cmd = trimmed.toLowerCase();
+                if (client.role() == ClientRole.STREAMER && cmd.startsWith("video ")) {
+                    String path = trimmed.substring(6).trim();
+                    if (path.length() >= 2 && path.startsWith("\"") && path.endsWith("\"")) {
+                        path = path.substring(1, path.length() - 1);
+                    }
+                    try {
+                        client.video(Path.of(path));
+                    } catch (java.io.IOException | IllegalArgumentException ex) {
+                        System.err.println("[video] " + ex.getMessage());
+                    }
+                    continue;
+                }
                 switch (cmd) {
                     case "setup" -> client.setup();
                     case "play" -> client.play();

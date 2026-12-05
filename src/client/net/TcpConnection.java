@@ -47,6 +47,10 @@ public final class TcpConnection implements Closeable {
                 : "unknown";
     }
 
+    public InetSocketAddress remoteSocketAddress() {
+        return (InetSocketAddress) socket.getRemoteSocketAddress();
+    }
+
     public String readLine() throws IOException {
         return in.readLine();
     }
@@ -63,14 +67,6 @@ public final class TcpConnection implements Closeable {
 
     @Override
     public void close() throws IOException {
-        try {
-            in.close();
-        } finally {
-            try {
-                out.close();
-            } finally {
-                socket.close();
-            }
-        }
+        socket.close();
     }
 }
