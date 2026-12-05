@@ -42,6 +42,7 @@ public final class StreamWindow {
 
     private final ClientRole role;
     private final Consumer<UserAction> actions;
+    private final boolean desktopCaptureSupported = System.getProperty("os.name").startsWith("Windows");
 
     private final JFrame frame;
     private final VideoPanel video = new VideoPanel();
@@ -55,6 +56,8 @@ public final class StreamWindow {
     private final JLabel volumeLabel = Theme.label("100%", Theme.BODY, Theme.MUTED);
     private JSlider volumeSlider;
     private JButton chooseVideo;
+    private JButton shareScreen;
+    private JButton stopSharing;
     private JButton sendText;
     private JTextField textField;
 
@@ -173,6 +176,21 @@ public final class StreamWindow {
 
         if (streamer) {
             details.add(Box.createVerticalStrut(8));
+            JPanel screenRow = row();
+            shareScreen = Theme.button("Share screen + sound", false);
+            shareScreen.setEnabled(desktopCaptureSupported);
+            shareScreen.setToolTipText(desktopCaptureSupported
+                    ? "Share the desktop and sound from the default speaker/headphone output"
+                    : "Live desktop capture requires a Windows streamer");
+            shareScreen.addActionListener(e -> actions.accept(UserAction.of(Kind.SCREEN)));
+            stopSharing = Theme.button("Stop sharing", false);
+            stopSharing.setEnabled(false);
+            stopSharing.addActionListener(e -> actions.accept(UserAction.of(Kind.STOP_SCREEN)));
+            screenRow.add(shareScreen);
+            screenRow.add(stopSharing);
+            screenRow.add(Theme.label("Windows desktop and default output audio", Theme.BODY, Theme.MUTED));
+            details.add(screenRow);
+            details.add(Box.createVerticalStrut(8));
             JPanel textRow = row();
             textField = Theme.field(36);
             sendText = Theme.button("Send to viewers", false);
@@ -259,7 +277,7 @@ public final class StreamWindow {
         boolean streamer = role == ClientRole.STREAMER;
         if (!video.hasFrame()) {
             if (streamer) {
-                return playing ? "Starting video…" : "Click \"Stream video…\" to go live";
+                return playing ? "Starting stream…" : "Choose a video file or share your screen";
             }
             return playing ? "Waiting for the streamer's video…" : "Press Play to start watching";
         }
@@ -316,6 +334,15 @@ public final class StreamWindow {
         SwingUtilities.invokeLater(() -> videoInfo.setText("Video: " + text));
     }
 
+    public void setScreenSharing(boolean active) {
+        SwingUtilities.invokeLater(() -> {
+            if (shareScreen != null) {
+                shareScreen.setEnabled(desktopCaptureSupported && !ended && !active);
+                stopSharing.setEnabled(!ended && active);
+            }
+        });
+    }
+
     /** The session is over; the window stays open read-only until the user closes it. */
     public void showEnded(String message) {
         SwingUtilities.invokeLater(() -> {
@@ -330,6 +357,8 @@ public final class StreamWindow {
             }
             if (chooseVideo != null) {
                 chooseVideo.setEnabled(false);
+                shareScreen.setEnabled(false);
+                stopSharing.setEnabled(false);
                 sendText.setEnabled(false);
                 textField.setEnabled(false);
             }

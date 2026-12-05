@@ -63,7 +63,9 @@ public final class StreamClient implements AutoCloseable {
     private volatile String streamCode;
     private volatile InetSocketAddress serverMedia;
     private volatile boolean mediaSetup;
-    private VideoSender videoSender;
+    private volatile VideoSender videoSender;
+    private volatile boolean screenSharing;
+    private volatile boolean screenPaused;
     private Thread videoThread;
     private volatile ClipPlayback clipPlayback;
     private volatile ClientListener listener = new ClientListener() {};
@@ -222,6 +224,13 @@ public final class StreamClient implements AutoCloseable {
     }
 
     public String play() throws IOException {
+        if (screenSharing && screenPaused) {
+            return startScreenSharing();
+        }
+        return playControl();
+    }
+
+    private String playControl() throws IOException {
         requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
         if (clipPlayback != null) {
             clipPlayback.prepareAudio();
@@ -255,6 +264,11 @@ public final class StreamClient implements AutoCloseable {
             if (clipPlayback != null) {
                 clipPlayback.setPlaying(false);
             }
+            if (screenSharing) {
+                stopVideo();
+                screenPaused = true;
+                videoStatus("screen sharing paused; Play resumes the current desktop");
+            }
         }
         return reply;
     }
@@ -279,28 +293,79 @@ public final class StreamClient implements AutoCloseable {
     public void video(Path file) throws IOException {
         requireRole(ClientRole.STREAMER, "only streamers can start a video");
         requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
-        stopVideo();
         VideoSender sender = new VideoSender(file, videoFps);
+        startSender(sender, false, "streaming " + file.getFileName());
+    }
+
+    public void shareScreen() throws IOException {
+        startScreenSharing();
+    }
+
+    private String startScreenSharing() throws IOException {
+        requireRole(ClientRole.STREAMER, "only streamers can share a screen");
+        requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
+        VideoSender sender = VideoSender.screen(videoFps);
+        return startSender(sender, true, "sharing desktop and computer sound");
+    }
+
+    private String startSender(VideoSender sender, boolean screen, String status) throws IOException {
+        stopVideo();
+        screenSharing = false;
+        screenPaused = false;
+        listener.onScreenSharing(false);
+        String reply;
         try {
-            if (!isOk(play())) {
+            reply = playControl();
+            if (!isOk(reply)) {
                 sender.close();
-                return;
+                return reply;
             }
         } catch (IOException | RuntimeException ex) {
             sender.close();
             throw ex;
         }
         videoSender = sender;
+        screenSharing = screen;
+        screenPaused = false;
+        listener.onScreenSharing(screen);
         UdpEndpoint socket = media;
         videoThread = new Thread(() -> sender.stream(socket, serverMedia,
                 UUID.randomUUID(), streamCode, frameIds::getAndIncrement,
                 () -> state.get() == SessionState.PLAYING,
                 () -> audioMuted,
                 this::showFrame,
-                this::videoStatus), "video-sender");
+                message -> {
+                    if (videoSender == sender) {
+                        if (screen) {
+                            screenSharing = false;
+                            screenPaused = false;
+                            listener.onScreenSharing(false);
+                        }
+                        videoStatus(message);
+                    }
+                }), "video-sender");
         videoThread.setDaemon(true);
+        videoStatus(status);
         videoThread.start();
-        videoStatus("streaming " + file.getFileName());
+        return reply;
+    }
+
+    public void stopScreenSharing() throws IOException {
+        requireRole(ClientRole.STREAMER, "only streamers can stop screen sharing");
+        if (!screenSharing) {
+            return;
+        }
+        try {
+            if (state.get() == SessionState.PLAYING) {
+                pause();
+            }
+        } finally {
+            stopVideo();
+            screenSharing = false;
+            screenPaused = false;
+            listener.onScreenSharing(false);
+            videoStatus("screen sharing stopped");
+        }
     }
 
     private void videoStatus(String status) {

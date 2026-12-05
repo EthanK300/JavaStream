@@ -21,6 +21,9 @@ public interface ClientListener {
     /** The streamer's current clip changed state, e.g. finished or failed. */
     default void onVideoStatus(String status) {}
 
+    /** A screen capture source was started or stopped on this streamer. */
+    default void onScreenSharing(boolean active) {}
+
     /** The session is over: room closed, server shut down, or connection lost. */
     default void onEnded(String message) {}
 }

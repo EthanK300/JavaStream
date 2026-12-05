@@ -13,7 +13,7 @@ import java.util.Locale;
 public record UserAction(Kind kind, String argument) {
 
     public enum Kind {
-        PLAY, PAUSE, VIDEO, TEXT, CHAT, STATS, QUIT,
+        PLAY, PAUSE, VIDEO, SCREEN, STOP_SCREEN, TEXT, CHAT, STATS, QUIT,
         /** Argument "on" or "off". */
         MUTE,
         /** Argument is a percentage, 0-100. Viewers only. */
@@ -52,6 +52,8 @@ public record UserAction(Kind kind, String argument) {
             case "quit", "exit", "teardown" -> of(Kind.QUIT);
             case "chat" -> of(Kind.CHAT, rest);
             case "video" -> streamer ? of(Kind.VIDEO, unquote(rest)) : of(Kind.CHAT, trimmed);
+            case "screen" -> streamer ? of(Kind.SCREEN) : of(Kind.CHAT, trimmed);
+            case "stopscreen" -> streamer ? of(Kind.STOP_SCREEN) : of(Kind.CHAT, trimmed);
             case "text" -> streamer ? of(Kind.TEXT, rest) : of(Kind.CHAT, trimmed);
             case "mute" -> rest.isEmpty() ? of(Kind.MUTE, "on") : of(Kind.CHAT, trimmed);
             case "unmute" -> rest.isEmpty() ? of(Kind.MUTE, "off") : of(Kind.CHAT, trimmed);

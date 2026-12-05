@@ -201,7 +201,8 @@ public final class ClientMain {
                 + " code=" + client.streamCode() + " — window opened");
         System.out.println("[client] terminal commands also work: play | pause | mute | unmute | stats"
                 + " | chat <msg> | quit"
-                + (client.role() == ClientRole.STREAMER ? " | video <file> | text <msg>" : " | volume <0-100>"));
+                + (client.role() == ClientRole.STREAMER
+                        ? " | video <file> | screen | stopscreen | text <msg>" : " | volume <0-100>"));
 
         if (client.role() == ClientRole.VIEWER) {
             actions.offer(UserAction.of(UserAction.Kind.PLAY));
@@ -295,6 +296,19 @@ public final class ClientMain {
                 }
                 yield null;
             }
+            case SCREEN -> {
+                try {
+                    client.shareScreen();
+                } catch (IOException ex) {
+                    System.err.println("[screen] " + ex.getMessage());
+                    window.addSystemMessage("Could not share screen: " + describe(ex));
+                }
+                yield null;
+            }
+            case STOP_SCREEN -> {
+                client.stopScreenSharing();
+                yield null;
+            }
             case QUIT, MUTE, VOLUME -> null;
         };
     }
@@ -355,6 +369,11 @@ public final class ClientMain {
         @Override
         public void onVideoStatus(String status) {
             window.setVideoStatus(status);
+        }
+
+        @Override
+        public void onScreenSharing(boolean active) {
+            window.setScreenSharing(active);
         }
 
         @Override

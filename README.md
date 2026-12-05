@@ -11,6 +11,7 @@ relays them to every playing viewer in the room. Viewers buffer media briefly
 and time the pictures against audio playback. Clips without audio also work.
 Video targets 30 FPS at 640 pixels wide. Packets are paced across each frame's
 time slot, and overdue video frames are skipped so the sender can catch up.
+Windows streamers can also share their live desktop and computer output sound.
 
 ## Requirements
 
@@ -102,6 +103,8 @@ make run-client ARGS="streamer"
 | Window control | Effect |
 |---|---|
 | **Stream video…** | Pick a video file (any format ffmpeg reads) and go live with its video and audio. Picking another replaces the current one. |
+| **Share screen + sound** | Share the Windows desktop and the default speaker/headphone output. Replaces the current video file. |
+| **Stop sharing** | Stop desktop and sound capture while keeping the room and chat open. |
 | **Pause** / **Play** | Pause / resume video, audio and stream text |
 | **End stream** | Close the room; all viewers are disconnected |
 | **Mute audio** / **Unmute audio** | Send silence instead of the clip's audio. The video keeps playing in sync. |
@@ -110,6 +113,28 @@ make run-client ARGS="streamer"
 
 The streamer's window shows a video preview but doesn't play the audio
 locally.
+
+### Live desktop sharing on Windows
+
+Click **Share screen + sound** in the streamer window. Viewers receive the
+desktop and computer audio through the same room. **Stream video…** switches
+back to a file.
+
+Live capture uses FFmpeg's Windows desktop capture and WASAPI loopback for
+the default output device. Windows PowerShell compiles the small bundled
+audio bridge at startup, so starting or resuming can take a moment.
+All sound on that output, including game audio, music and notifications, is
+shared. Changing the default output device requires stopping and restarting
+sharing.
+
+Streamer **Pause** stops capture. **Play** starts a fresh capture of the current
+desktop. Viewer pause resumes at the current live point. Pending live video is
+bounded to the latest frame, so a slow sender does not queue old screen images.
+**Stop sharing** stops capture until **Share screen + sound** is clicked again.
+
+Live capture currently requires a Windows streamer. Viewers can use the other
+supported desktop platforms. For games whose exclusive fullscreen rendering
+produces a black capture, use windowed or borderless mode.
 
 ### 3. Viewer
 
@@ -141,6 +166,8 @@ scripting tests:
 | `mute` / `unmute` | both | Same as the mute button |
 | `volume <0-100>` | viewer | Same as the volume slider |
 | `video <file>` | streamer | Same as **Stream video…** |
+| `screen` | streamer | Start live desktop and computer-sound sharing on Windows |
+| `stopscreen` | streamer | Stop live capture and keep the room open |
 | `text <message>` | streamer | Same as **Send to viewers** |
 | `chat <message>` | both | Send to chat (needed only if the message starts with a command word) |
 | `quit` | both | Same as closing the window |
