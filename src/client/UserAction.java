@@ -8,10 +8,21 @@ import java.util.Locale;
  * Something the user asked for, from either the window or the terminal.
  * Actions are queued and run on one worker thread, because control-channel
  * calls block waiting for the server and must not run on the Swing thread.
+ * Local actions (audio settings) never touch the server and run immediately.
  */
 public record UserAction(Kind kind, String argument) {
 
-    public enum Kind { PLAY, PAUSE, VIDEO, TEXT, CHAT, QUIT }
+    public enum Kind {
+        PLAY, PAUSE, VIDEO, TEXT, CHAT, QUIT,
+        /** Argument "on" or "off". */
+        MUTE,
+        /** Argument is a percentage, 0-100. Viewers only. */
+        VOLUME;
+
+        public boolean isLocal() {
+            return this == MUTE || this == VOLUME;
+        }
+    }
 
     public static UserAction of(Kind kind) {
         return new UserAction(kind, null);
@@ -41,6 +52,9 @@ public record UserAction(Kind kind, String argument) {
             case "chat" -> of(Kind.CHAT, rest);
             case "video" -> streamer ? of(Kind.VIDEO, unquote(rest)) : of(Kind.CHAT, trimmed);
             case "text" -> streamer ? of(Kind.TEXT, rest) : of(Kind.CHAT, trimmed);
+            case "mute" -> rest.isEmpty() ? of(Kind.MUTE, "on") : of(Kind.CHAT, trimmed);
+            case "unmute" -> rest.isEmpty() ? of(Kind.MUTE, "off") : of(Kind.CHAT, trimmed);
+            case "volume" -> streamer ? of(Kind.CHAT, trimmed) : of(Kind.VOLUME, rest);
             default -> of(Kind.CHAT, trimmed);
         };
     }

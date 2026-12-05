@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.function.Consumer;
 
 /**
  * Entry point for the stream client. Without a role (or as a viewer without a
@@ -33,8 +34,9 @@ import java.util.concurrent.LinkedBlockingQueue;
  * Usage:
  *   java client.ClientMain [streamer|viewer] [CODE] [--host HOST] [--port PORT] [--media-port PORT]
  *
- * Terminal commands: play | pause | chat <msg> | quit, plus for streamers
- * video <file> | text <msg>. Any other line is room chat.
+ * Terminal commands: play | pause | mute | unmute | chat <msg> | quit, plus for
+ * streamers video <file> | text <msg> and for viewers volume <0-100>.
+ * Any other line is room chat.
  * Closing the window leaves the room (streamer: ends the stream) and exits.
  */
 public final class ClientMain {
@@ -176,25 +178,35 @@ public final class ClientMain {
     /** Runs the main window for a joined client until the user quits. */
     private static int runSession(StreamClient client) throws InterruptedException {
         BlockingQueue<UserAction> actions = new LinkedBlockingQueue<>();
+        StreamWindow[] opened = new StreamWindow[1];
+        Consumer<UserAction> dispatch = action -> {
+            if (action.kind().isLocal()) {
+                applyAudio(client, opened[0], action);
+            } else {
+                actions.offer(action);
+            }
+        };
         StreamWindow window;
         try {
-            window = StreamWindow.open(client.role(), client.streamCode(), client.chatId(), actions::offer);
+            window = StreamWindow.open(client.role(), client.streamCode(), client.chatId(), dispatch);
         } catch (Exception ex) {
             System.err.println("[client] could not open the window: " + describe(ex));
             return 1;
         }
+        opened[0] = window;
         client.setListener(new WindowBridge(window));
 
         System.out.println("[client] " + (client.role() == ClientRole.STREAMER ? "streaming" : "watching")
                 + " code=" + client.streamCode() + " — window opened");
-        System.out.println("[client] terminal commands also work: play | pause | chat <msg> | quit"
-                + (client.role() == ClientRole.STREAMER ? " | video <file> | text <msg>" : ""));
+        System.out.println("[client] terminal commands also work: play | pause | mute | unmute"
+                + " | chat <msg> | quit"
+                + (client.role() == ClientRole.STREAMER ? " | video <file> | text <msg>" : " | volume <0-100>"));
 
         if (client.role() == ClientRole.VIEWER) {
             actions.offer(UserAction.of(UserAction.Kind.PLAY));
         }
         BufferedReader stdin = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-        startStdinPump(stdin, client.role(), actions);
+        startStdinPump(stdin, client.role(), dispatch);
         runActionLoop(client, window, actions);
         window.dispose();
         return 0;
@@ -209,14 +221,14 @@ public final class ClientMain {
     }
 
     /** Terminal lines become actions. EOF just stops reading; the window stays in control. */
-    private static void startStdinPump(BufferedReader stdin, ClientRole role, BlockingQueue<UserAction> actions) {
+    private static void startStdinPump(BufferedReader stdin, ClientRole role, Consumer<UserAction> actions) {
         Thread pump = new Thread(() -> {
             try {
                 String line;
                 while ((line = stdin.readLine()) != null) {
                     UserAction action = UserAction.parse(line, role);
                     if (action != null) {
-                        actions.offer(action);
+                        actions.accept(action);
                     }
                 }
             } catch (IOException ignored) {
@@ -278,8 +290,30 @@ public final class ClientMain {
                 }
                 yield null;
             }
-            case QUIT -> null;
+            case QUIT, MUTE, VOLUME -> null;
         };
+    }
+
+    /** Mute / volume: local only, so applied straight away on the caller's thread. */
+    private static void applyAudio(StreamClient client, StreamWindow window, UserAction action) {
+        try {
+            if (action.kind() == UserAction.Kind.MUTE) {
+                client.setAudioMuted("on".equals(action.argument()));
+            } else {
+                client.setVolume(ArgParser.parseInt("volume", action.argument(), 0, 100) / 100.0);
+            }
+            System.out.println("[audio] " + (client.isAudioMuted() ? "muted" : "unmuted")
+                    + (client.role() == ClientRole.VIEWER
+                            ? ", volume " + Math.round(client.volume() * 100) + "%" : ""));
+            if (window != null) {
+                window.setAudio(client.isAudioMuted(), client.volume());
+            }
+        } catch (IllegalArgumentException ex) {
+            System.out.println("[client] error: " + ex.getMessage());
+            if (window != null) {
+                window.addSystemMessage("Error: " + ex.getMessage());
+            }
+        }
     }
 
     private static void quit(StreamClient client) {

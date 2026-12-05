@@ -10,6 +10,11 @@ public final class FrameAssembler {
     private final Map<Integer, PartialFrame> frames = new LinkedHashMap<>();
     private long displayed = -1;
 
+    public void reset() {
+        frames.clear();
+        displayed = -1;
+    }
+
     public byte[] accept(MediaPacket packet) {
         long now = System.nanoTime();
         frames.values().removeIf(frame -> now - frame.created > 500_000_000L);
@@ -28,9 +33,9 @@ public final class FrameAssembler {
             return null;
         }
         System.arraycopy(packet.chunk(), 0, frame.data,
-                packet.index() * MediaPacket.MAX_CHUNK, packet.chunk().length);
+                packet.index() * packet.chunkCapacity(), packet.chunk().length);
         frame.received.set(packet.index());
-        if (frame.received.cardinality() != MediaPacket.chunkCount(packet.frameLength())) {
+        if (frame.received.cardinality() != packet.chunksInFrame()) {
             return null;
         }
         displayed = packet.frame();

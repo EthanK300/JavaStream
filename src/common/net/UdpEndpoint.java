@@ -24,7 +24,15 @@ public final class UdpEndpoint implements Closeable {
         InetAddress addr = "0.0.0.0".equals(host)
                 ? InetAddress.getByAddress(new byte[] {0, 0, 0, 0})
                 : InetAddress.getByName(host);
-        return new UdpEndpoint(new DatagramSocket(new InetSocketAddress(addr, port)));
+        DatagramSocket socket = new DatagramSocket(new InetSocketAddress(addr, port));
+        try {
+            // Absorb short scheduling delays while audio and video share this socket.
+            socket.setReceiveBufferSize(1024 * 1024);
+            return new UdpEndpoint(socket);
+        } catch (IOException ex) {
+            socket.close();
+            throw ex;
+        }
     }
 
     public static UdpEndpoint bindEphemeral() throws IOException {

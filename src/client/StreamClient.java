@@ -1,6 +1,6 @@
 package client;
 
-import client.media.FrameAssembler;
+import client.media.ClipPlayback;
 import client.media.VideoSender;
 import client.net.NetworkConfig;
 import client.session.ClientRole;
@@ -11,6 +11,7 @@ import common.net.UdpEndpoint;
 import common.protocol.ControlCommand;
 import common.protocol.ControlMessage;
 import common.protocol.MediaPacket;
+import common.protocol.AudioPacket;
 import common.protocol.Protocol;
 import common.protocol.StreamCode;
 
@@ -24,6 +25,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -48,6 +50,7 @@ public final class StreamClient implements AutoCloseable {
     private final BlockingQueue<String> replies = new LinkedBlockingQueue<>();
     private final AtomicBoolean readerRunning = new AtomicBoolean(false);
     private final AtomicBoolean ended = new AtomicBoolean(false);
+    private volatile boolean tearingDown;
     private final AtomicInteger frameIds = new AtomicInteger();
 
     private volatile TcpConnection control;
@@ -61,8 +64,10 @@ public final class StreamClient implements AutoCloseable {
     private volatile boolean mediaSetup;
     private VideoSender videoSender;
     private Thread videoThread;
-    private final FrameAssembler videoFrames = new FrameAssembler();
+    private volatile ClipPlayback clipPlayback;
     private volatile ClientListener listener = new ClientListener() {};
+    private volatile boolean audioMuted;
+    private volatile double volume = 1.0;
 
     public StreamClient(NetworkConfig config) {
         this.config = Objects.requireNonNull(config, "config");
@@ -161,8 +166,40 @@ public final class StreamClient implements AutoCloseable {
             role = ClientRole.VIEWER;
             streamCode = useCode;
             state.set(SessionState.JOINED);
+            clipPlayback = new ClipPlayback(image -> listener.onVideoFrame(image));
+            applyGain();
         }
         return reply;
+    }
+
+    /**
+     * Viewers: silence local playback. Streamers: send silence to viewers
+     * (the audio timeline keeps running so pictures stay in sync).
+     */
+    public void setAudioMuted(boolean muted) {
+        audioMuted = muted;
+        applyGain();
+    }
+
+    public boolean isAudioMuted() {
+        return audioMuted;
+    }
+
+    /** Viewer playback volume, 0.0 (silent) to 1.0 (as sent). */
+    public void setVolume(double volume) {
+        this.volume = Math.max(0.0, Math.min(1.0, volume));
+        applyGain();
+    }
+
+    public double volume() {
+        return volume;
+    }
+
+    private void applyGain() {
+        ClipPlayback playback = clipPlayback;
+        if (playback != null) {
+            playback.setGain(audioMuted ? 0.0 : volume);
+        }
     }
 
     public String setup() throws IOException {
@@ -185,6 +222,9 @@ public final class StreamClient implements AutoCloseable {
         }
         String reply = send(ControlCommand.PLAY, null);
         if (isOk(reply)) {
+            if (clipPlayback != null) {
+                clipPlayback.setPlaying(true);
+            }
             state.set(SessionState.PLAYING);
         }
         return reply;
@@ -200,6 +240,9 @@ public final class StreamClient implements AutoCloseable {
         String reply = send(ControlCommand.PAUSE, null);
         if (isOk(reply)) {
             state.set(SessionState.READY);
+            if (clipPlayback != null) {
+                clipPlayback.setPlaying(false);
+            }
         }
         return reply;
     }
@@ -238,8 +281,9 @@ public final class StreamClient implements AutoCloseable {
         videoSender = sender;
         UdpEndpoint socket = media;
         videoThread = new Thread(() -> sender.stream(socket, serverMedia,
-                streamCode, frameIds::getAndIncrement,
+                UUID.randomUUID(), streamCode, frameIds::getAndIncrement,
                 () -> state.get() == SessionState.PLAYING,
+                () -> audioMuted,
                 this::showFrame,
                 this::videoStatus), "video-sender");
         videoThread.setDaemon(true);
@@ -275,6 +319,7 @@ public final class StreamClient implements AutoCloseable {
         }
         String reply;
         try {
+            tearingDown = true;
             reply = send(ControlCommand.TEARDOWN, null);
         } finally {
             state.set(SessionState.CLOSED);
@@ -343,7 +388,7 @@ public final class StreamClient implements AutoCloseable {
         } catch (IOException ex) {
             // fall through to EOF handling
         }
-        if (readerRunning.get() && state.get() != SessionState.CLOSED
+        if (readerRunning.get() && !tearingDown && state.get() != SessionState.CLOSED
                 && ended.compareAndSet(false, true)) {
             System.out.println("[client] lost connection to the server");
             listener.onEnded("lost connection to the server");
@@ -436,12 +481,18 @@ public final class StreamClient implements AutoCloseable {
     }
 
     private void onMedia(MediaPacket packet) {
-        byte[] jpeg = videoFrames.accept(packet);
-        if (jpeg != null) {
-            showFrame(jpeg);
+        ClipPlayback playback = clipPlayback;
+        if (playback == null) {
+            return;
+        }
+        if (packet.isAudio()) {
+            playback.accept(new AudioPacket(packet.clip(), packet.position(), packet.chunk()));
+        } else {
+            playback.accept(packet);
         }
     }
 
+    /** Streamer preview of each frame it sends. */
     private void showFrame(byte[] jpeg) {
         try {
             BufferedImage image = ImageIO.read(new ByteArrayInputStream(jpeg));
@@ -501,6 +552,9 @@ public final class StreamClient implements AutoCloseable {
 
     private void closeSockets() {
         stopVideo();
+        if (clipPlayback != null) {
+            clipPlayback.close();
+        }
         readerRunning.set(false);
         TcpConnection conn = control;
         control = null;

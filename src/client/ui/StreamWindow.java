@@ -25,6 +25,7 @@ import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JSlider;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.filechooser.FileNameExtensionFilter;
@@ -50,11 +51,16 @@ public final class StreamWindow {
     private final JLabel announcement = Theme.label(" ", Theme.BODY.deriveFont(Font.ITALIC), Theme.TEXT);
     private final JButton playPause = Theme.button("Play", true);
     private final JButton leave;
+    private final JButton mute;
+    private final JLabel volumeLabel = Theme.label("100%", Theme.BODY, Theme.MUTED);
+    private JSlider volumeSlider;
     private JButton chooseVideo;
     private JButton sendText;
     private JTextField textField;
 
     // Swing-thread state
+    private boolean muted;
+    private boolean syncingAudio;
     private boolean playing;
     private boolean ended;
     private String endMessage;
@@ -75,6 +81,7 @@ public final class StreamWindow {
 
         chat = new ChatPanel(chatId, text -> actions.accept(UserAction.of(Kind.CHAT, text)));
         leave = Theme.button(streamer ? "End stream" : "Leave", false);
+        mute = Theme.button(muteText(), false);
 
         JPanel main = new JPanel(new BorderLayout());
         main.setBackground(Theme.BACKGROUND);
@@ -138,6 +145,30 @@ public final class StreamWindow {
         }
         leave.addActionListener(e -> requestQuit());
         controls.add(leave);
+        controls.add(Box.createHorizontalStrut(16));
+        mute.setToolTipText(streamer ? "Send silence instead of the clip's audio" : "Silence playback");
+        mute.addActionListener(e -> actions.accept(UserAction.of(Kind.MUTE, muted ? "off" : "on")));
+        controls.add(mute);
+        if (!streamer) {
+            volumeSlider = new JSlider(0, 100, 100);
+            volumeSlider.setOpaque(false);
+            volumeSlider.setFocusable(false);
+            volumeSlider.setPreferredSize(new Dimension(120, volumeSlider.getPreferredSize().height));
+            volumeSlider.setToolTipText("Volume");
+            volumeSlider.addChangeListener(e -> {
+                volumeLabel.setText(volumeSlider.getValue() + "%");
+                if (syncingAudio) {
+                    return;
+                }
+                if (muted) {
+                    actions.accept(UserAction.of(Kind.MUTE, "off"));
+                }
+                actions.accept(UserAction.of(Kind.VOLUME, Integer.toString(volumeSlider.getValue())));
+            });
+            controls.add(Theme.label("Volume", Theme.BODY, Theme.MUTED));
+            controls.add(volumeSlider);
+            controls.add(volumeLabel);
+        }
         details.add(controls);
 
         if (streamer) {
@@ -216,6 +247,11 @@ public final class StreamWindow {
         video.setCaption(caption());
     }
 
+    private String muteText() {
+        String target = role == ClientRole.STREAMER ? " audio" : "";
+        return (muted ? "Unmute" : "Mute") + target;
+    }
+
     private String caption() {
         if (ended) {
             return "Stream ended: " + endMessage;
@@ -262,6 +298,20 @@ public final class StreamWindow {
         });
     }
 
+    /** Reflects the client's audio settings; {@code volume} is 0.0-1.0. */
+    public void setAudio(boolean nowMuted, double volume) {
+        SwingUtilities.invokeLater(() -> {
+            muted = nowMuted;
+            mute.setText(muteText());
+            mute.setForeground(muted ? Theme.LIVE.brighter() : Theme.TEXT);
+            if (volumeSlider != null) {
+                syncingAudio = true;
+                volumeSlider.setValue((int) Math.round(volume * 100));
+                syncingAudio = false;
+            }
+        });
+    }
+
     public void setVideoStatus(String text) {
         SwingUtilities.invokeLater(() -> videoInfo.setText("Video: " + text));
     }
@@ -274,6 +324,10 @@ public final class StreamWindow {
             playing = false;
             playPause.setEnabled(false);
             playPause.setBackground(Theme.INPUT);
+            mute.setEnabled(false);
+            if (volumeSlider != null) {
+                volumeSlider.setEnabled(false);
+            }
             if (chooseVideo != null) {
                 chooseVideo.setEnabled(false);
                 sendText.setEnabled(false);

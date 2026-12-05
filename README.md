@@ -5,9 +5,10 @@ short code and streams a prerecorded video clip to it; **viewers** join with
 that code and watch in a window. Everyone in the room can chat, and the
 streamer can also push text announcements.
 
-Control traffic (joining, play/pause, chat) uses TCP. Video uses UDP: the
-streamer sends JPEG frames to the server, which relays them to every playing
-viewer in the room.
+Control traffic (joining, play/pause, chat) uses TCP. Video and audio use UDP.
+The streamer sends JPEG frames and 48 kHz mono PCM audio to the server, which
+relays them to every playing viewer in the room. Viewers buffer media briefly
+and time the pictures against audio playback. Clips without audio also work.
 
 ## Requirements
 
@@ -98,11 +99,15 @@ make run-client ARGS="streamer"
 
 | Window control | Effect |
 |---|---|
-| **Stream video…** | Pick a video file (any format ffmpeg reads) and go live. Picking another replaces the current one. |
-| **Pause** / **Play** | Pause / resume the video and stream text |
-| **Send to viewers** box | Send an announcement (stream text) to viewers who are playing |
+| **Stream video…** | Pick a video file (any format ffmpeg reads) and go live with its video and audio. Picking another replaces the current one. |
+| **Pause** / **Play** | Pause / resume video, audio and stream text |
 | **End stream** | Close the room; all viewers are disconnected |
+| **Mute audio** / **Unmute audio** | Send silence instead of the clip's audio. The video keeps playing in sync. |
+| **Send to viewers** box | Send an announcement (stream text) to viewers who are playing |
 | Chat box | Send to room chat |
+
+The streamer's window shows a video preview but doesn't play the audio
+locally.
 
 ### 3. Viewer
 
@@ -117,8 +122,10 @@ the streamer has picked one.
 
 | Window control | Effect |
 |---|---|
-| **Pause** / **Play** | Pause / resume video and announcements (chat keeps working while paused) |
+| **Pause** / **Play** | Pause / resume video, audio and announcements (chat keeps working while paused) |
 | **Leave** | Leave the room and exit |
+| **Mute** / **Unmute** | Silence playback on this machine only |
+| **Volume** slider | Playback volume on this machine (0-100%). Moving it also unmutes. |
 | Chat box | Send to room chat |
 
 ### Terminal commands
@@ -129,6 +136,8 @@ scripting tests:
 | Command | Who | Effect |
 |---|---|---|
 | `play` / `pause` | both | Same as the buttons |
+| `mute` / `unmute` | both | Same as the mute button |
+| `volume <0-100>` | viewer | Same as the volume slider |
 | `video <file>` | streamer | Same as **Stream video…** |
 | `text <message>` | streamer | Same as **Send to viewers** |
 | `chat <message>` | both | Send to chat (needed only if the message starts with a command word) |
@@ -220,14 +229,15 @@ through.
 | `That room is full` | Room has `--max-viewers` viewers already. |
 | `[video] ... Cannot run program "ffmpeg"` | Install ffmpeg and make sure it's on `PATH`. |
 | Viewer video stays black | Make sure the streamer has picked a video and isn't paused. If chat works but video doesn't on another machine, the viewer's UDP port is blocked (see "Running across machines", step 5). |
+| No sound on the viewer | Check the viewer isn't muted or at 0% volume, and the streamer hasn't clicked **Mute audio**. `[audio] output unavailable` in the viewer's terminal means Java couldn't open a sound device. Clips with no audio track print `[audio] no audio available` on the streamer. |
 | Remote client: `Connection refused` / timeout | Wrong server IP, server firewall blocking TCP 8554, or the Wi-Fi isolates devices. |
 
 ## Project layout
 
 ```
 src/common/   shared by client and server: protocol, packet format, arg parsing, sockets
-src/server/   server: accepts clients, manages rooms, relays UDP video
-src/client/   client: control connection, video sender / receiver, terminal commands
+src/server/   server: accepts clients, manages rooms, relays UDP video and audio
+src/client/   client: control connection, media sender / synced playback, terminal commands
 src/client/ui Swing UI: start screen (LauncherWindow), stream window (video, details/controls, chat)
 ```
 
@@ -239,8 +249,10 @@ Replies start with `OK` or `ERR`. Server pushes: `MSG` (stream text),
 `CHATMSG <time> <chatId> <STREAMER|VIEWER> <text>` (chat),
 `END reason=STREAMER_LEFT|SERVER_SHUTDOWN`.
 
-UDP video packets carry the room code, frame number, chunk index, and frame
-length ahead of a JPEG chunk (see `src/common/protocol/MediaPacket.java`). The
+UDP media packets carry the room code, frame number, chunk index, and frame
+length. Version 3 also carries an audio/video type, clip UUID, and media position
+for synchronized playback. Version 2 video-only packets remain supported
+(see `src/common/protocol/MediaPacket.java`). The
 server only relays a packet if its source address matches the streamer's
 `SETUP` registration **and** its room code matches that streamer's room.
 
@@ -261,4 +273,6 @@ Known gaps, roughly in priority order:
   could inject video; a per-session token in each packet would close that.
 - **Pinned UDP port from the start screen:** `--media-port` is
   command-line only.
-- **Audio:** video only.
+- **Live audio input:** audio comes only from the clip's soundtrack
+  (48 kHz mono); there's no microphone capture or local monitoring for the
+  streamer.
