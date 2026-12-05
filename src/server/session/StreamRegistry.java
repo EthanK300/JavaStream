@@ -1,70 +1,45 @@
 package server.session;
 
-import java.util.Locale;
+import common.protocol.StreamCode;
+
+import java.net.InetSocketAddress;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 /**
- * Maps join codes to active stream rooms.
- * Streamers register a code; viewers look one up.
+ * Maps join codes to active stream rooms, and streamer UDP source addresses
+ * to the room they are allowed to publish into.
  */
 public final class StreamRegistry {
 
-    private static final int MIN_CODE_LEN = 4;
-    private static final int MAX_CODE_LEN = 16;
-
+    private final int maxViewersPerRoom;
     private final ConcurrentMap<String, StreamRoom> rooms = new ConcurrentHashMap<>();
+    private final ConcurrentMap<InetSocketAddress, StreamRoom> streamerMedia =
+            new ConcurrentHashMap<>();
 
-    public static String normalizeCode(String raw) {
-        if (raw == null) {
-            return null;
-        }
-        return raw.trim().toUpperCase(Locale.ROOT);
-    }
-
-    public static boolean isValidCode(String code) {
-        if (code == null || code.length() < MIN_CODE_LEN || code.length() > MAX_CODE_LEN) {
-            return false;
-        }
-        for (int i = 0; i < code.length(); i++) {
-            char c = code.charAt(i);
-            if (!Character.isLetterOrDigit(c)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    public boolean isCodeTaken(String rawCode) {
-        String code = normalizeCode(rawCode);
-        if (code == null) {
-            return false;
-        }
-        StreamRoom room = rooms.get(code);
-        return room != null && room.isOpen();
+    public StreamRegistry(int maxViewersPerRoom) {
+        this.maxViewersPerRoom = maxViewersPerRoom;
     }
 
     /**
-     * Creates a room for {@code streamer} under {@code code}.
+     * Creates a room for {@code streamer} under an already-validated {@code code}.
      * @return empty if the code is invalid or already taken
      */
-    public Optional<StreamRoom> createRoom(String rawCode, StreamSession streamer) {
+    public Optional<StreamRoom> createRoom(String code, StreamSession streamer) {
         Objects.requireNonNull(streamer, "streamer");
-        String code = normalizeCode(rawCode);
-        if (!isValidCode(code)) {
+        if (!StreamCode.isValid(code)) {
             return Optional.empty();
         }
-        StreamRoom room = new StreamRoom(code, streamer);
+        StreamRoom room = new StreamRoom(code, streamer, maxViewersPerRoom);
         if (rooms.putIfAbsent(code, room) != null) {
             return Optional.empty();
         }
         return Optional.of(room);
     }
 
-    public Optional<StreamRoom> findOpenRoom(String rawCode) {
-        String code = normalizeCode(rawCode);
+    public Optional<StreamRoom> findOpenRoom(String code) {
         if (code == null) {
             return Optional.empty();
         }
@@ -75,14 +50,47 @@ public final class StreamRegistry {
         return Optional.of(room);
     }
 
-    public void removeRoom(String rawCode) {
-        String code = normalizeCode(rawCode);
-        if (code == null) {
-            return;
+    /**
+     * Registers {@code source} as the only UDP address allowed to publish into
+     * {@code room}, replacing any address the room previously used.
+     * @return false if another room already owns {@code source} or the room is closed
+     */
+    public boolean bindStreamerMedia(StreamRoom room, InetSocketAddress source) {
+        Objects.requireNonNull(room, "room");
+        Objects.requireNonNull(source, "source");
+        StreamRoom owner = streamerMedia.putIfAbsent(source, room);
+        if (owner != null && owner != room) {
+            return false;
         }
-        StreamRoom room = rooms.remove(code);
-        if (room != null) {
-            room.close();
+        streamerMedia.entrySet().removeIf(e -> e.getValue() == room && !e.getKey().equals(source));
+        if (!room.isOpen()) {
+            streamerMedia.remove(source, room);
+            return false;
         }
+        return true;
+    }
+
+    /**
+     * Resolves the room a media datagram belongs to. Both the UDP source
+     * address and the room code in the packet must match the streamer's
+     * registration; either alone is not enough.
+     */
+    public Optional<StreamRoom> findMediaRoom(InetSocketAddress source, String code) {
+        StreamRoom bySource = streamerMedia.get(source);
+        if (bySource == null || !bySource.isOpen() || !bySource.code().equals(code)) {
+            return Optional.empty();
+        }
+        if (rooms.get(code) != bySource) {
+            return Optional.empty();
+        }
+        return Optional.of(bySource);
+    }
+
+    /** Unregisters and closes {@code room}, which notifies its viewers. */
+    public void removeRoom(StreamRoom room) {
+        Objects.requireNonNull(room, "room");
+        rooms.remove(room.code(), room);
+        streamerMedia.values().removeIf(r -> r == room);
+        room.close();
     }
 }

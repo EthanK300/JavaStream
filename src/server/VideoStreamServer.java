@@ -1,8 +1,9 @@
 package server;
 
+import common.net.TcpConnection;
+import common.net.UdpEndpoint;
+import server.media.MediaRelay;
 import server.net.NetworkConfig;
-import server.net.TcpConnection;
-import server.net.UdpEndpoint;
 import server.session.StreamRegistry;
 
 import java.io.IOException;
@@ -17,21 +18,24 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Accepts TCP control connections and shares one UDP media endpoint
- * for future packet delivery. Blocks in {@link #start()} until stopped.
+ * Accepts TCP control connections and runs a {@link MediaRelay} on one shared
+ * UDP media endpoint. Blocks in {@link #start()} until stopped.
  */
 public final class VideoStreamServer implements AutoCloseable {
 
     private final NetworkConfig config;
-    private final StreamRegistry registry = new StreamRegistry();
+    private final StreamRegistry registry;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean stopped = new AtomicBoolean(false);
 
     private ServerSocket controlServer;
     private UdpEndpoint mediaEndpoint;
     private ExecutorService clientPool;
+    private Thread relayThread;
 
     public VideoStreamServer(NetworkConfig config) {
         this.config = Objects.requireNonNull(config, "config");
+        this.registry = new StreamRegistry(config.maxViewersPerRoom());
     }
 
     public NetworkConfig config() {
@@ -51,6 +55,9 @@ public final class VideoStreamServer implements AutoCloseable {
 
         mediaEndpoint = UdpEndpoint.bind(config.bindHost(), config.mediaPort());
         clientPool = Executors.newFixedThreadPool(config.threadPoolSize());
+        relayThread = new Thread(new MediaRelay(mediaEndpoint, registry), "media-relay");
+        relayThread.setDaemon(true);
+        relayThread.start();
 
         System.out.println("[server] control TCP  " + controlServer.getLocalSocketAddress());
         System.out.println("[server] media   UDP  " + mediaEndpoint.localAddress());
@@ -98,6 +105,9 @@ public final class VideoStreamServer implements AutoCloseable {
     }
 
     private void closeQuietly() {
+        if (!stopped.compareAndSet(false, true)) {
+            return;
+        }
         if (controlServer != null && !controlServer.isClosed()) {
             try {
                 controlServer.close();

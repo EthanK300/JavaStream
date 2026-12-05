@@ -1,4 +1,4 @@
-package client.net;
+package common.net;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -7,11 +7,10 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
-import java.net.SocketException;
 import java.util.Objects;
 
 /**
- * Local UDP socket for receiving future media traffic.
+ * Bound UDP socket for media traffic.
  */
 public final class UdpEndpoint implements Closeable {
 
@@ -21,15 +20,14 @@ public final class UdpEndpoint implements Closeable {
         this.socket = Objects.requireNonNull(socket, "socket");
     }
 
-    public static UdpEndpoint bind(String host, int port) throws SocketException, IOException {
+    public static UdpEndpoint bind(String host, int port) throws IOException {
         InetAddress addr = "0.0.0.0".equals(host)
                 ? InetAddress.getByAddress(new byte[] {0, 0, 0, 0})
                 : InetAddress.getByName(host);
-        DatagramSocket socket = new DatagramSocket(new InetSocketAddress(addr, port));
-        return new UdpEndpoint(socket);
+        return new UdpEndpoint(new DatagramSocket(new InetSocketAddress(addr, port)));
     }
 
-    public static UdpEndpoint bindEphemeral() throws SocketException, IOException {
+    public static UdpEndpoint bindEphemeral() throws IOException {
         return bind("0.0.0.0", 0);
     }
 
@@ -41,14 +39,19 @@ public final class UdpEndpoint implements Closeable {
         return socket.getLocalSocketAddress();
     }
 
-    public void setSoTimeout(int timeoutMs) throws SocketException {
-        socket.setSoTimeout(timeoutMs);
-    }
-
     public DatagramPacket receive(byte[] buffer) throws IOException {
         DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
         socket.receive(packet);
         return packet;
+    }
+
+    public void send(byte[] data, int offset, int length, SocketAddress destination)
+            throws IOException {
+        socket.send(new DatagramPacket(data, offset, length, destination));
+    }
+
+    public void send(byte[] data, SocketAddress destination) throws IOException {
+        send(data, 0, data.length, destination);
     }
 
     public boolean isClosed() {

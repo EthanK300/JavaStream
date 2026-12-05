@@ -2,186 +2,233 @@ package client;
 
 import client.net.NetworkConfig;
 import client.session.ClientRole;
+import common.cli.ArgParser;
+import common.protocol.StreamCode;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Entry point for the stream client.
  *
  * Usage:
- *   java client.ClientMain [streamer|viewer] [code] [serverHost] [controlPort]
+ *   java client.ClientMain [streamer|viewer] [CODE] [--host HOST] [--port PORT] [--media-port PORT]
  *
  * Streamer: type play, then any non-command line to broadcast text to viewers.
  * Viewer: type play to start receiving; pause stops showing text.
  */
 public final class ClientMain {
 
+    private static final String USAGE =
+            "usage: client.ClientMain [streamer|viewer] [CODE]"
+                    + " [--host HOST] [--port PORT] [--media-port PORT]\n"
+                    + "  CODE: " + StreamCode.describeRule()
+                    + " (streamers may omit it to get a generated one)";
+
+    private static final String STDIN_EOF = "\u0000EOF";
+
     private ClientMain() {}
 
     public static void main(String[] args) throws Exception {
         System.setProperty("java.net.preferIPv4Stack", "true");
 
-        NetworkConfig defaults = NetworkConfig.defaults();
-        BufferedReader stdin = new BufferedReader(new InputStreamReader(System.in));
+        BufferedReader stdin = new BufferedReader(
+                new InputStreamReader(System.in, StandardCharsets.UTF_8));
 
-        ParsedArgs parsed = ParsedArgs.parse(args, defaults, stdin);
+        Options options;
+        try {
+            options = Options.parse(args, stdin);
+        } catch (IllegalArgumentException ex) {
+            System.err.println("[client] " + ex.getMessage());
+            System.err.println(USAGE);
+            System.exit(2);
+            return;
+        }
+        if (options == null) {
+            System.out.println(USAGE);
+            return;
+        }
 
-        NetworkConfig config = new NetworkConfig(
-                parsed.host,
-                parsed.controlPort,
-                defaults.connectTimeoutMs(),
-                defaults.mediaBindPort());
-
-        try (StreamClient client = new StreamClient(config)) {
+        try (StreamClient client = new StreamClient(options.config)) {
             client.connect();
 
-            String joinReply;
-            if (parsed.role == ClientRole.STREAMER) {
-                joinReply = client.stream(parsed.code);
-            } else {
-                joinReply = client.watch(parsed.code);
-            }
+            String joinReply = options.role == ClientRole.STREAMER
+                    ? client.stream(options.code)
+                    : client.watch(options.code);
             if (joinReply == null || !joinReply.startsWith("OK ")) {
-                System.err.println("[client] failed to join as " + parsed.role);
+                System.err.println("[client] failed to join as " + options.role);
                 return;
             }
 
             if (client.role() == ClientRole.STREAMER) {
                 System.out.println("[client] streaming with code=" + client.streamCode()
                         + " — share this code with viewers");
-                System.out.println("[client] commands: play | pause | teardown | quit");
+                System.out.println("[client] commands: setup | play | pause | media <text> | teardown | quit");
                 System.out.println("[client] any other line is broadcast as stream text to playing viewers");
             } else {
                 System.out.println("[client] watching code=" + client.streamCode());
-                System.out.println("[client] commands: play | pause | teardown | quit");
+                System.out.println("[client] commands: setup | play | pause | teardown | quit");
                 System.out.println("[client] play/pause toggles stream text; any other line goes to room chat");
             }
 
-            String line;
-            while ((line = stdin.readLine()) != null) {
-                String trimmed = line.trim();
-                if (trimmed.isEmpty()) {
-                    continue;
+            runInputLoop(client, startStdinPump(stdin));
+        } catch (IOException ex) {
+            System.err.println("[client] " + ex.getMessage());
+        }
+    }
+
+    private static BlockingQueue<String> startStdinPump(BufferedReader stdin) {
+        BlockingQueue<String> lines = new LinkedBlockingQueue<>();
+        Thread pump = new Thread(() -> {
+            try {
+                String line;
+                while ((line = stdin.readLine()) != null) {
+                    lines.offer(line);
                 }
-                String cmd = trimmed.toLowerCase();
+            } catch (IOException ignored) {
+                // treat as EOF
+            }
+            lines.offer(STDIN_EOF);
+        }, "stdin-pump");
+        pump.setDaemon(true);
+        pump.start();
+        return lines;
+    }
+
+    private static void runInputLoop(StreamClient client, BlockingQueue<String> input)
+            throws InterruptedException {
+        while (!client.isEnded()) {
+            String line = input.poll(200, TimeUnit.MILLISECONDS);
+            if (line == null) {
+                continue;
+            }
+            if (line == STDIN_EOF) {
+                quit(client);
+                return;
+            }
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            int space = trimmed.indexOf(' ');
+            String cmd = (space < 0 ? trimmed : trimmed.substring(0, space)).toLowerCase(Locale.ROOT);
+            String rest = space < 0 ? "" : trimmed.substring(space + 1).trim();
+            try {
                 switch (cmd) {
                     case "setup" -> client.setup();
                     case "play" -> client.play();
                     case "pause" -> client.pause();
                     case "teardown", "quit", "exit" -> {
-                        client.teardown();
+                        quit(client);
                         return;
                     }
                     default -> {
-                        if (client.role() == ClientRole.STREAMER) {
+                        if (cmd.equals("media") && client.role() == ClientRole.STREAMER) {
+                            client.sendMedia(rest.getBytes(StandardCharsets.UTF_8));
+                        } else if (client.role() == ClientRole.STREAMER) {
                             client.sendText(line);
                         } else {
                             client.sendChat(line);
                         }
                     }
                 }
+            } catch (IllegalStateException | IllegalArgumentException ex) {
+                System.out.println("[client] error: " + ex.getMessage());
+            } catch (IOException ex) {
+                if (!client.isEnded()) {
+                    System.err.println("[client] " + ex.getMessage());
+                }
+                return;
             }
         }
     }
 
-    private static final class ParsedArgs {
+    private static void quit(StreamClient client) {
+        try {
+            client.teardown();
+        } catch (IOException ex) {
+            System.err.println("[client] teardown failed: " + ex.getMessage());
+        }
+    }
+
+    private static final class Options {
         final ClientRole role;
         final String code;
-        final String host;
-        final int controlPort;
+        final NetworkConfig config;
 
-        ParsedArgs(ClientRole role, String code, String host, int controlPort) {
+        Options(ClientRole role, String code, NetworkConfig config) {
             this.role = role;
             this.code = code;
-            this.host = host;
-            this.controlPort = controlPort;
+            this.config = config;
         }
 
-        static ParsedArgs parse(String[] args, NetworkConfig defaults, BufferedReader stdin)
-                throws Exception {
-            String host = defaults.serverHost();
-            int controlPort = defaults.controlPort();
-            ClientRole role = null;
-            String code = null;
-            int i = 0;
-
-            if (args.length > i && isRole(args[i])) {
-                role = parseRole(args[i++]);
-            }
-            if (args.length > i && !isHostOrPort(args[i], role == null)) {
-                if (role != null && !looksLikeHost(args[i]) && !isInt(args[i])) {
-                    code = args[i++];
-                }
-            }
-            if (args.length > i && looksLikeHost(args[i])) {
-                host = args[i++];
-            }
-            if (args.length > i && isInt(args[i])) {
-                controlPort = Integer.parseInt(args[i++]);
+        /** @return null when --help was requested */
+        static Options parse(String[] args, BufferedReader stdin) throws IOException {
+            ArgParser parser = ArgParser.parse(
+                    args,
+                    Set.of("host", "port", "media-port"),
+                    Set.of("help"),
+                    2);
+            if (parser.flag("help")) {
+                return null;
             }
 
-            if (role == null) {
-                System.out.print("[client] role (streamer/viewer): ");
-                System.out.flush();
-                String input = stdin.readLine();
-                if (input == null || input.isBlank()) {
-                    throw new IllegalArgumentException("role required");
-                }
-                role = parseRole(input.trim());
-            }
+            NetworkConfig defaults = NetworkConfig.defaults();
+            NetworkConfig config = new NetworkConfig(
+                    parser.host("host", defaults.serverHost()),
+                    parser.port("port", defaults.controlPort(), false),
+                    defaults.connectTimeoutMs(),
+                    parser.port("media-port", defaults.mediaBindPort(), true));
 
-            if (role == ClientRole.VIEWER && (code == null || code.isBlank())) {
-                System.out.print("[client] enter stream code: ");
-                System.out.flush();
-                code = stdin.readLine();
-                if (code == null || code.isBlank()) {
+            String roleRaw = parser.positional(0).orElse(null);
+            if (roleRaw == null) {
+                roleRaw = prompt(stdin, "role (streamer/viewer): ");
+            }
+            ClientRole role = parseRole(roleRaw);
+
+            String code = parser.positional(1).orElse(null);
+            if (code == null) {
+                code = prompt(stdin, role == ClientRole.STREAMER
+                        ? "stream code (blank = generate): "
+                        : "enter stream code: ");
+            }
+            if (code.isBlank()) {
+                if (role == ClientRole.VIEWER) {
                     throw new IllegalArgumentException("viewer requires a stream code");
                 }
+                code = null;
+            } else {
+                String raw = code;
+                code = StreamCode.parse(raw).orElseThrow(() -> new IllegalArgumentException(
+                        "invalid stream code '" + raw + "' (" + StreamCode.describeRule() + ")"));
             }
-
-            if (role == ClientRole.STREAMER && (code == null || code.isBlank())) {
-                System.out.print("[client] stream code (blank = generate): ");
-                System.out.flush();
-                String input = stdin.readLine();
-                if (input != null && !input.isBlank()) {
-                    code = input.trim();
-                }
-            }
-
-            return new ParsedArgs(role, code, host, controlPort);
+            return new Options(role, code, config);
         }
 
-        private static boolean isRole(String s) {
-            String t = s.trim().toLowerCase();
-            return t.equals("streamer") || t.equals("viewer")
-                    || t.equals("stream") || t.equals("watch");
+        private static String prompt(BufferedReader stdin, String label) throws IOException {
+            System.out.print("[client] " + label);
+            System.out.flush();
+            String input = stdin.readLine();
+            if (input == null) {
+                throw new IllegalArgumentException("unexpected end of input");
+            }
+            return input.trim();
         }
 
-        private static ClientRole parseRole(String s) {
-            String t = s.trim().toLowerCase();
-            return switch (t) {
+        private static ClientRole parseRole(String raw) {
+            return switch (raw.trim().toLowerCase(Locale.ROOT)) {
                 case "streamer", "stream" -> ClientRole.STREAMER;
                 case "viewer", "watch" -> ClientRole.VIEWER;
-                default -> throw new IllegalArgumentException("unknown role: " + s);
+                default -> throw new IllegalArgumentException(
+                        "role must be streamer or viewer, got '" + raw + "'");
             };
-        }
-
-        private static boolean isInt(String s) {
-            try {
-                Integer.parseInt(s);
-                return true;
-            } catch (NumberFormatException ex) {
-                return false;
-            }
-        }
-
-        private static boolean looksLikeHost(String s) {
-            return s.contains(".") || s.equals("localhost") || s.equals("::1");
-        }
-
-        private static boolean isHostOrPort(String s, boolean allowRole) {
-            return looksLikeHost(s) || isInt(s);
         }
     }
 }
