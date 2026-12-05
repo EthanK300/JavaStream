@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 
 /** FFmpeg decodes JPEG pictures and PCM sound against one pausable clip clock. */
@@ -59,11 +60,22 @@ public final class VideoSender implements AutoCloseable {
         }
     }
 
+    /**
+     * @param sender   identifies this clip, so viewers reset when a new one starts
+     * @param sequence supplies increasing packet numbers, shared across clips so
+     *                 viewers never see a frame number go backwards
+     * @param muted    while true, audio packets carry silence
+     * @param onFrame  receives each JPEG frame after it is sent (local preview)
+     * @param onStatus receives a one-line status when the clip ends or fails;
+     *                 not called if the sender was closed deliberately
+     */
     public void stream(UdpEndpoint socket, SocketAddress server, UUID sender,
-            String code, IntSupplier sequence, BooleanSupplier playing) {
+            String code, IntSupplier sequence, BooleanSupplier playing, BooleanSupplier muted,
+            Consumer<byte[]> onFrame, Consumer<String> onStatus) {
         PlaybackClock clock = new PlaybackClock(playing);
         playbackClock = clock;
-        audioThread = new Thread(() -> streamAudio(socket, server, sender, code, sequence, clock),
+        audioThread = new Thread(
+                () -> streamAudio(socket, server, sender, code, sequence, clock, muted),
                 "audio-sender");
         audioThread.setDaemon(true);
         audioThread.start();
@@ -112,6 +124,9 @@ public final class VideoSender implements AutoCloseable {
                     } else {
                         framesSkipped++;
                     }
+                    if (index == chunks) {
+                        onFrame.accept(jpeg);
+                    }
                     frame.reset();
                 }
                 previous = value;
@@ -121,13 +136,13 @@ public final class VideoSender implements AutoCloseable {
                 // Audio can extend beyond the final video frame.
                 audioThread.join();
                 clock.finish();
-                System.out.println(status == 0 ? "[video] clip finished"
-                        : "[video] FFmpeg failed with exit code " + status);
+                onStatus.accept(status == 0 ? "clip finished"
+                        : "FFmpeg failed with exit code " + status);
                 System.out.println(statistics());
             }
         } catch (IOException ex) {
             if (!closed) {
-                System.err.println("[video] " + ex.getMessage());
+                onStatus.accept("video error: " + ex.getMessage());
             }
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
@@ -137,7 +152,7 @@ public final class VideoSender implements AutoCloseable {
     }
 
     private void streamAudio(UdpEndpoint socket, SocketAddress server, UUID clip,
-            String code, IntSupplier sequence, PlaybackClock clock) {
+            String code, IntSupplier sequence, PlaybackClock clock, BooleanSupplier muted) {
         long samples = 0;
         try (var input = new BufferedInputStream(audioDecoder.getInputStream())) {
             byte[] buffer = new byte[AudioPacket.MAX_PCM];
@@ -149,7 +164,8 @@ public final class VideoSender implements AutoCloseable {
                 if (!clock.await(samples * 1_000_000L / AudioPacket.SAMPLE_RATE)) {
                     return;
                 }
-                AudioPacket audio = new AudioPacket(clip, samples, Arrays.copyOf(buffer, size));
+                byte[] pcm = muted.getAsBoolean() ? new byte[size] : Arrays.copyOf(buffer, size);
+                AudioPacket audio = new AudioPacket(clip, samples, pcm);
                 sendPacket(socket, server, MediaPacket.ofAudio(code, sequence.getAsInt(), audio));
                 samples += size / AudioPacket.BYTES_PER_SAMPLE;
             }
@@ -253,5 +269,4 @@ public final class VideoSender implements AutoCloseable {
             }
         }
     }
-
 }

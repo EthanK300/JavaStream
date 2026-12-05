@@ -96,8 +96,9 @@ public final class StreamRoom {
      * and paused participants.
      * @return number of participants that received the message
      */
-    public int broadcastChat(String fromId, String text) {
-        String payload = Protocol.PUSH_CHAT + " " + Instant.now() + " " + fromId + " " + text;
+    public int broadcastChat(String fromId, ClientRole fromRole, String text) {
+        String payload = Protocol.PUSH_CHAT + " " + Instant.now() + " " + fromId
+                + " " + fromRole + " " + text;
         int delivered = deliver(streamer, payload) ? 1 : 0;
         for (StreamSession viewer : viewers) {
             if (deliver(viewer, payload)) {

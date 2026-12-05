@@ -60,6 +60,7 @@ public final class ClipPlayback implements AutoCloseable {
     private long pausedNanos;
     private long lastMediaNanos;
     private long lastPlaybackNanos;
+    private volatile double gain = 1.0;
 
     public ClipPlayback(Consumer<BufferedImage> display) {
         this.display = display;
@@ -69,6 +70,11 @@ public final class ClipPlayback implements AutoCloseable {
             return thread;
         });
         worker.scheduleAtFixedRate(this::tick, 0, 5, TimeUnit.MILLISECONDS);
+    }
+
+    /** Output volume: 0.0 silent, 1.0 unchanged. Takes effect within the 100 ms buffer. */
+    public void setGain(double gain) {
+        this.gain = Math.max(0.0, Math.min(1.0, gain));
     }
 
     public synchronized void setPlaying(boolean playing) {
@@ -328,7 +334,7 @@ public final class ClipPlayback implements AutoCloseable {
                 long missing = packet.sampleOffset() - nextSample;
                 byte[] pcm = missing > 0
                         ? new byte[(int) Math.min(missing, AudioPacket.SAMPLES) * 2]
-                        : packet.pcm();
+                        : scaled(packet.pcm(), gain);
                 // Never block the network receiver or accumulate stale sound.
                 if (line.available() < pcm.length) {
                     return;
@@ -367,6 +373,24 @@ public final class ClipPlayback implements AutoCloseable {
                 framesCompleted, framesDisplayed, framesDropped, assembler.incompleteFrames(),
                 packetsReceived, audioSkipped, silenceSamples * 1000.0 / AudioPacket.SAMPLE_RATE,
                 maxSyncErrorMicros / 1000.0);
+    }
+
+    /** Signed 16-bit little-endian samples multiplied by {@code gain}; a copy unless gain is 1. */
+    private static byte[] scaled(byte[] pcm, double gain) {
+        if (gain >= 1.0) {
+            return pcm;
+        }
+        byte[] out = new byte[pcm.length];
+        if (gain <= 0.0) {
+            return out;
+        }
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            int sample = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8));
+            int value = (int) Math.round(sample * gain);
+            out[i] = (byte) value;
+            out[i + 1] = (byte) (value >> 8);
+        }
+        return out;
     }
 
     @Override
