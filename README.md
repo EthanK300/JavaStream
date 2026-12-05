@@ -99,15 +99,60 @@ client.ClientMain [streamer|viewer] [CODE] [--host HOST] [--port PORT] [--media-
 You can also run without make: `java -cp out/client client.ClientMain viewer MYROOM`
 (and `java -cp out/server server.ServerMain` for the server).
 
-## Running across machines
+## Running across machines (same network)
 
-- Start the server with the default `--bind 0.0.0.0`, then give clients
-  `--host <server-ip>`.
-- The server machine must allow incoming **TCP 8554** and **UDP 5004**.
-- Viewers must allow incoming UDP on their media port. Use `--media-port` to
-  pin it so you can open it in the firewall.
-- Works on a LAN. It does **not** work through NAT (e.g. across home routers):
-  clients register their local UDP port, which the router rewrites.
+All machines must be on the same local network (same Wi-Fi or LAN). Clients
+connect to the **server**, not to the streamer; the server matches viewers to
+rooms by code. The server and streamer can run on the same machine.
+
+**1. On the server machine, find its LAN IP:**
+
+```bash
+ip -4 addr        # Linux: use the Wi-Fi/Ethernet address, e.g. 192.168.1.42 (not 127.0.0.1)
+ipconfig          # Windows: "IPv4 Address"
+ipconfig getifaddr en0   # macOS
+```
+
+**2. On the server machine, allow the server ports** (TCP 8554 control, UDP
+5004 video). With ufw, if it's enabled:
+
+```bash
+sudo ufw allow 8554/tcp
+sudo ufw allow 5004/udp
+```
+
+**3. Start the server** as usual (it listens on all interfaces by default):
+
+```bash
+make run-server
+```
+
+**4. On every other machine, point the client at the server IP.** Viewers
+should also pin their UDP port, because the server sends them video
+unprompted and their firewall must let it in:
+
+```bash
+make run-client ARGS="viewer MYROOM --host 192.168.1.42 --media-port 6000"
+make run-client ARGS="streamer MYROOM --host 192.168.1.42"
+```
+
+**5. On each viewer machine, allow incoming UDP on that port:**
+
+```bash
+sudo ufw allow 6000/udp        # Linux with ufw
+```
+
+On Windows, click "Allow" when the firewall asks about Java (tick "Private
+networks"); on macOS, click "Allow" on the incoming-connections prompt.
+
+If chat works but no video arrives, the viewer's UDP port is being blocked
+(step 5). If nothing connects at all, check the IP, the server's firewall
+(step 2), and that the network doesn't isolate devices from each other (some
+guest/campus Wi-Fi does).
+
+Different networks (across the internet) are **not supported**: home routers
+rewrite the UDP port clients register with the server, so video can't get
+through.
 
 ## Troubleshooting
 
@@ -119,7 +164,8 @@ You can also run without make: `java -cp out/client client.ClientMain viewer MYR
 | `ERR CODE_TAKEN` | Another streamer is using that code; pick another. |
 | `ERR ROOM_FULL` | Room has `--max-viewers` viewers already. |
 | `[video] ... Cannot run program "ffmpeg"` | Install ffmpeg and make sure it's on `PATH`. |
-| Window opens but stays black | Type `play` in the viewer terminal, and make sure the streamer has run `video <file>`. On another machine, check firewalls (see above). |
+| Window opens but stays black | Type `play` in the viewer terminal, and make sure the streamer has run `video <file>`. On another machine, the viewer's UDP port is probably blocked (see "Running across machines", step 5). |
+| Remote client: `Connection refused` / timeout | Wrong server IP, server firewall blocking TCP 8554, or the Wi-Fi isolates devices. |
 
 ## Project layout
 
