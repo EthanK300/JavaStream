@@ -206,11 +206,10 @@ public final class StreamClient implements AutoCloseable {
     }
 
     /**
-     * Viewer-only: post to the room chat (delivered even to paused viewers).
+     * Post to room chat as either role. Playback state does not mute chat.
      */
     public String sendChat(String text) throws IOException {
         requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
-        requireRole(ClientRole.VIEWER, "only viewers can chat");
         return send(ControlCommand.CHAT, requireMessage(text));
     }
 
@@ -382,13 +381,10 @@ public final class StreamClient implements AutoCloseable {
     }
 
     /**
-     * Room chat: always show for viewers (pause does not mute chat).
+     * Room chat: show for streamers and viewers, including while paused.
      * Format: CHATMSG <timestamp> <fromId> <text...>
      */
     private void handleIncomingChat(String line) {
-        if (role != ClientRole.VIEWER) {
-            return;
-        }
         String[] parts = line.substring(Protocol.PUSH_CHAT.length()).trim().split(" ", 3);
         if (parts.length < 3) {
             System.out.println("[chat] " + String.join(" ", parts));

@@ -22,7 +22,8 @@ import java.util.concurrent.TimeUnit;
  * Usage:
  *   java client.ClientMain [streamer|viewer] [CODE] [--host HOST] [--port PORT] [--media-port PORT]
  *
- * Streamer: video <path> streams a clip; other non-command lines publish text.
+ * Streamer: video <path> streams a clip; text <message> publishes stream text.
+ * Both roles: non-command lines post to room chat.
  * Viewer: play/pause controls video and stream text. Room chat stays active.
  */
 public final class ClientMain {
@@ -71,13 +72,14 @@ public final class ClientMain {
             if (client.role() == ClientRole.STREAMER) {
                 System.out.println("[client] streaming with code=" + client.streamCode()
                         + " — share this code with viewers");
-                System.out.println("[client] commands: setup | play | pause | media <text> | teardown | quit");
-                System.out.println("[client] any other line is broadcast as stream text to playing viewers");
+                System.out.println("[client] commands: setup | play | pause | text <message> | media <text> | teardown | quit");
+                System.out.println("[client] any other line goes to room chat; chat <message> sends command words as chat");
                 System.out.println("[client] video <file path> starts a prerecorded clip (requires FFmpeg)");
             } else {
                 System.out.println("[client] watching code=" + client.streamCode());
                 System.out.println("[client] commands: setup | play | pause | teardown | quit");
                 System.out.println("[client] play/pause toggles video and stream text; any other line goes to room chat");
+                System.out.println("[client] chat <message> sends command words as chat");
                 client.openVideoWindow();
             }
 
@@ -128,6 +130,7 @@ public final class ClientMain {
                     case "setup" -> client.setup();
                     case "play" -> client.play();
                     case "pause" -> client.pause();
+                    case "chat" -> client.sendChat(rest);
                     case "teardown", "quit", "exit" -> {
                         quit(client);
                         return;
@@ -145,8 +148,8 @@ public final class ClientMain {
                             }
                         } else if (cmd.equals("media") && client.role() == ClientRole.STREAMER) {
                             client.sendMedia(rest.getBytes(StandardCharsets.UTF_8));
-                        } else if (client.role() == ClientRole.STREAMER) {
-                            client.sendText(line);
+                        } else if (cmd.equals("text") && client.role() == ClientRole.STREAMER) {
+                            client.sendText(rest);
                         } else {
                             client.sendChat(line);
                         }

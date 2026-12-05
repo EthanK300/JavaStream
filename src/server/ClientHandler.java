@@ -262,10 +262,6 @@ public final class ClientHandler implements Runnable {
     }
 
     private void handleChat(String text) throws IOException {
-        if (session.role() != ClientRole.VIEWER) {
-            connection.writeLine("ERR VIEWER_ONLY");
-            return;
-        }
         StreamRoom current = requireOpenRoom();
         if (current == null) {
             return;
