@@ -13,14 +13,13 @@ import common.protocol.Protocol;
 import common.protocol.StreamCode;
 
 import java.io.IOException;
-import java.io.ByteArrayInputStream;
 import java.nio.file.Path;
 import java.util.UUID;
-import javax.imageio.ImageIO;
-import client.media.FrameAssembler;
+import client.media.ClipPlayback;
 import client.media.VideoSender;
 import client.media.VideoWindow;
 import media.VideoPacket;
+import media.AudioPacket;
 import java.net.DatagramPacket;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -63,7 +62,7 @@ public final class StreamClient implements AutoCloseable {
     private VideoSender videoSender;
     private Thread videoThread;
     private volatile VideoWindow videoWindow;
-    private final FrameAssembler videoFrames = new FrameAssembler();
+    private volatile ClipPlayback clipPlayback;
 
     public StreamClient(NetworkConfig config) {
         this.config = Objects.requireNonNull(config, "config");
@@ -153,6 +152,12 @@ public final class StreamClient implements AutoCloseable {
             role = ClientRole.VIEWER;
             streamCode = useCode;
             state.set(SessionState.JOINED);
+            clipPlayback = new ClipPlayback(image -> {
+                VideoWindow window = videoWindow;
+                if (window != null) {
+                    window.display(image);
+                }
+            });
         }
         return reply;
     }
@@ -177,6 +182,9 @@ public final class StreamClient implements AutoCloseable {
         }
         String reply = send(ControlCommand.PLAY, null);
         if (isOk(reply)) {
+            if (clipPlayback != null) {
+                clipPlayback.setPlaying(true);
+            }
             state.set(SessionState.PLAYING);
         }
         return reply;
@@ -192,6 +200,9 @@ public final class StreamClient implements AutoCloseable {
         String reply = send(ControlCommand.PAUSE, null);
         if (isOk(reply)) {
             state.set(SessionState.READY);
+            if (clipPlayback != null) {
+                clipPlayback.setPlaying(false);
+            }
         }
         return reply;
     }
@@ -245,7 +256,7 @@ public final class StreamClient implements AutoCloseable {
         videoSender = sender;
         UdpEndpoint socket = media;
         videoThread = new Thread(() -> sender.stream(socket, serverMedia,
-                UUID.fromString(sessionId), streamCode, mediaSequence::getAndIncrement,
+                UUID.randomUUID(), streamCode, mediaSequence::getAndIncrement,
                 () -> state.get() == SessionState.PLAYING), "video-sender");
         videoThread.setDaemon(true);
         videoThread.start();
@@ -426,19 +437,18 @@ public final class StreamClient implements AutoCloseable {
 
     private void onMedia(MediaPacket packet) {
         byte[] payload = packet.payload();
+        AudioPacket audio = AudioPacket.decode(payload);
+        ClipPlayback playback = clipPlayback;
+        if (audio != null) {
+            if (playback != null) {
+                playback.accept(audio);
+            }
+            return;
+        }
         VideoPacket video = VideoPacket.decode(new DatagramPacket(payload, payload.length));
         if (video != null) {
-            byte[] jpeg = videoFrames.accept(video);
-            VideoWindow window = videoWindow;
-            if (jpeg != null && window != null) {
-                try {
-                    var image = ImageIO.read(new ByteArrayInputStream(jpeg));
-                    if (image != null) {
-                        window.display(image);
-                    }
-                } catch (IOException ex) {
-                    System.err.println("[video] invalid frame: " + ex.getMessage());
-                }
+            if (playback != null) {
+                playback.accept(video);
             }
             return;
         }
@@ -499,6 +509,9 @@ public final class StreamClient implements AutoCloseable {
 
     private void closeSockets() {
         stopVideo();
+        if (clipPlayback != null) {
+            clipPlayback.close();
+        }
         if (videoWindow != null) {
             videoWindow.close();
         }

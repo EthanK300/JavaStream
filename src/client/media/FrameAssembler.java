@@ -10,6 +10,11 @@ public final class FrameAssembler {
     private final Map<Long, PartialFrame> frames = new LinkedHashMap<>();
     private long displayed = -1;
 
+    public void reset() {
+        frames.clear();
+        displayed = -1;
+    }
+
     public byte[] accept(VideoPacket packet) {
         long now = System.nanoTime();
         frames.values().removeIf(frame -> now - frame.created > 500_000_000L);

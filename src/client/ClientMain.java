@@ -74,11 +74,11 @@ public final class ClientMain {
                         + " — share this code with viewers");
                 System.out.println("[client] commands: setup | play | pause | text <message> | media <text> | teardown | quit");
                 System.out.println("[client] any other line goes to room chat; chat <message> sends command words as chat");
-                System.out.println("[client] video <file path> starts a prerecorded clip (requires FFmpeg)");
+                System.out.println("[client] video <file path> starts a clip with audio (requires FFmpeg)");
             } else {
                 System.out.println("[client] watching code=" + client.streamCode());
                 System.out.println("[client] commands: setup | play | pause | teardown | quit");
-                System.out.println("[client] play/pause toggles video and stream text; any other line goes to room chat");
+                System.out.println("[client] play/pause toggles video, audio and stream text; any other line goes to room chat");
                 System.out.println("[client] chat <message> sends command words as chat");
                 client.openVideoWindow();
             }
