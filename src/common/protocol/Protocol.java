@@ -14,6 +14,10 @@ public final class Protocol {
     public static final String PUSH_CHAT = "CHATMSG";
     public static final String PUSH_END = "END";
 
+    /** {@code reason=} values carried by {@link #PUSH_END}. */
+    public static final String END_STREAMER_LEFT = "STREAMER_LEFT";
+    public static final String END_SERVER_SHUTDOWN = "SERVER_SHUTDOWN";
+
     private Protocol() {}
 
     /**

@@ -1,16 +1,16 @@
 package client.media;
 
-import media.VideoPacket;
+import common.protocol.MediaPacket;
 import java.util.BitSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Bounded reassembly. Lost frames expire and never delay newer frames. */
 public final class FrameAssembler {
-    private final Map<Long, PartialFrame> frames = new LinkedHashMap<>();
+    private final Map<Integer, PartialFrame> frames = new LinkedHashMap<>();
     private long displayed = -1;
 
-    public byte[] accept(VideoPacket packet) {
+    public byte[] accept(MediaPacket packet) {
         long now = System.nanoTime();
         frames.values().removeIf(frame -> now - frame.created > 500_000_000L);
         if (packet.frame() <= displayed) {
@@ -21,17 +21,16 @@ public final class FrameAssembler {
             if (frames.size() == 4) {
                 frames.remove(frames.keySet().iterator().next());
             }
-            frame = new PartialFrame(packet.length());
+            frame = new PartialFrame(packet.frameLength());
             frames.put(packet.frame(), frame);
         }
-        if (frame.data.length != packet.length()) {
+        if (frame.data.length != packet.frameLength()) {
             return null;
         }
-        System.arraycopy(packet.payload(), 0, frame.data,
-                packet.index() * VideoPacket.CHUNK, packet.payload().length);
+        System.arraycopy(packet.chunk(), 0, frame.data,
+                packet.index() * MediaPacket.MAX_CHUNK, packet.chunk().length);
         frame.received.set(packet.index());
-        int count = (packet.length() + VideoPacket.CHUNK - 1) / VideoPacket.CHUNK;
-        if (frame.received.cardinality() != count) {
+        if (frame.received.cardinality() != MediaPacket.chunkCount(packet.frameLength())) {
             return null;
         }
         displayed = packet.frame();

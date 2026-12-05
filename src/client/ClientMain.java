@@ -5,6 +5,7 @@ import client.session.ClientRole;
 import common.cli.ArgParser;
 import common.protocol.StreamCode;
 
+import java.awt.GraphicsEnvironment;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -24,6 +25,7 @@ import java.util.concurrent.TimeUnit;
  *
  * Streamer: video <path> streams a clip; other non-command lines publish text.
  * Viewer: play/pause controls video and stream text. Room chat stays active.
+ * Closing the viewer's video window leaves the room and exits.
  */
 public final class ClientMain {
 
@@ -31,13 +33,20 @@ public final class ClientMain {
             "usage: client.ClientMain [streamer|viewer] [CODE]"
                     + " [--host HOST] [--port PORT] [--media-port PORT]\n"
                     + "  CODE: " + StreamCode.describeRule()
-                    + " (streamers may omit it to get a generated one)";
+                    + " (streamers may omit it to get a generated one)\n"
+                    + "  viewers need a graphical display; streaming video needs ffmpeg on PATH";
 
     private static final String STDIN_EOF = "\u0000EOF";
+    private static final String WINDOW_CLOSED = "\u0000WINDOW_CLOSED";
 
     private ClientMain() {}
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        System.exit(run(args));
+    }
+
+    /** @return process exit code */
+    private static int run(String[] args) {
         System.setProperty("java.net.preferIPv4Stack", "true");
 
         BufferedReader stdin = new BufferedReader(
@@ -46,15 +55,21 @@ public final class ClientMain {
         Options options;
         try {
             options = Options.parse(args, stdin);
-        } catch (IllegalArgumentException ex) {
+        } catch (IllegalArgumentException | IOException ex) {
             System.err.println("[client] " + ex.getMessage());
             System.err.println(USAGE);
-            System.exit(2);
-            return;
+            return 2;
         }
         if (options == null) {
             System.out.println(USAGE);
-            return;
+            return 0;
+        }
+
+        if (options.role == ClientRole.VIEWER && GraphicsEnvironment.isHeadless()) {
+            System.err.println("[client] no graphical display available: viewers need one to show video.");
+            System.err.println("[client] run from a desktop session (DISPLAY must be set),"
+                    + " or use X11 forwarding (ssh -X).");
+            return 1;
         }
 
         try (StreamClient client = new StreamClient(options.config)) {
@@ -65,30 +80,53 @@ public final class ClientMain {
                     : client.watch(options.code);
             if (joinReply == null || !joinReply.startsWith("OK ")) {
                 System.err.println("[client] failed to join as " + options.role);
-                return;
+                return 1;
             }
 
+            BlockingQueue<String> input = new LinkedBlockingQueue<>();
             if (client.role() == ClientRole.STREAMER) {
                 System.out.println("[client] streaming with code=" + client.streamCode()
                         + " — share this code with viewers");
-                System.out.println("[client] commands: setup | play | pause | media <text> | teardown | quit");
-                System.out.println("[client] any other line is broadcast as stream text to playing viewers");
-                System.out.println("[client] video <file path> starts a prerecorded clip (requires FFmpeg)");
+                System.out.println("[client] commands:");
+                System.out.println("  video <file>   stream a prerecorded clip (requires ffmpeg)");
+                System.out.println("  pause | play   pause / resume the video and stream text");
+                System.out.println("  quit           end the stream and close the room");
+                System.out.println("  anything else is sent as stream text to playing viewers");
             } else {
                 System.out.println("[client] watching code=" + client.streamCode());
-                System.out.println("[client] commands: setup | play | pause | teardown | quit");
-                System.out.println("[client] play/pause toggles video and stream text; any other line goes to room chat");
-                client.openVideoWindow();
+                System.out.println("[client] commands:");
+                System.out.println("  play | pause   start / pause the video and stream text");
+                System.out.println("  quit           leave the room (closing the video window does the same)");
+                System.out.println("  anything else is sent to the room chat");
+                try {
+                    client.openVideoWindow(() -> input.offer(WINDOW_CLOSED));
+                } catch (Exception ex) {
+                    System.err.println("[client] could not open the video window: " + describe(ex));
+                    return 1;
+                }
             }
 
-            runInputLoop(client, startStdinPump(stdin));
+            startStdinPump(stdin, input);
+            runInputLoop(client, input);
+            return 0;
         } catch (IOException ex) {
             System.err.println("[client] " + ex.getMessage());
+            return 1;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return 1;
         }
     }
 
-    private static BlockingQueue<String> startStdinPump(BufferedReader stdin) {
-        BlockingQueue<String> lines = new LinkedBlockingQueue<>();
+    private static String describe(Throwable ex) {
+        Throwable root = ex;
+        while (root.getCause() != null) {
+            root = root.getCause();
+        }
+        return root.getMessage() != null ? root.getMessage() : root.getClass().getSimpleName();
+    }
+
+    private static void startStdinPump(BufferedReader stdin, BlockingQueue<String> lines) {
         Thread pump = new Thread(() -> {
             try {
                 String line;
@@ -102,7 +140,6 @@ public final class ClientMain {
         }, "stdin-pump");
         pump.setDaemon(true);
         pump.start();
-        return lines;
     }
 
     private static void runInputLoop(StreamClient client, BlockingQueue<String> input)
@@ -113,6 +150,11 @@ public final class ClientMain {
                 continue;
             }
             if (line == STDIN_EOF) {
+                quit(client);
+                return;
+            }
+            if (line == WINDOW_CLOSED) {
+                System.out.println("[client] video window closed, leaving the room");
                 quit(client);
                 return;
             }
@@ -143,8 +185,6 @@ public final class ClientMain {
                             } catch (IOException ex) {
                                 System.err.println("[video] " + ex.getMessage());
                             }
-                        } else if (cmd.equals("media") && client.role() == ClientRole.STREAMER) {
-                            client.sendMedia(rest.getBytes(StandardCharsets.UTF_8));
                         } else if (client.role() == ClientRole.STREAMER) {
                             client.sendText(line);
                         } else {

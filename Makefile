@@ -10,7 +10,7 @@ CLIENT_MAIN := client.ClientMain
 
 SERVER_SOURCES := $(shell find $(SERVER_SRC) -name '*.java' 2>/dev/null)
 CLIENT_SOURCES := $(shell find $(CLIENT_SRC) -name '*.java' 2>/dev/null)
-COMMON_SOURCES := $(shell find $(COMMON_SRC) $(SRC_DIR)/media -name '*.java' 2>/dev/null)
+COMMON_SOURCES := $(shell find $(COMMON_SRC) -name '*.java' 2>/dev/null)
 
 .PHONY: all server client clean run-server run-client
 
