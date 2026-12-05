@@ -1,7 +1,7 @@
 package client.media;
 
-import media.AudioPacket;
-import media.VideoPacket;
+import common.protocol.AudioPacket;
+import common.protocol.MediaPacket;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -81,8 +81,9 @@ public final class ClipPlayback implements AutoCloseable {
         }
     }
 
-    public synchronized void accept(VideoPacket packet) {
-        if (!playing || closed || !selectClip(packet.sender())) {
+    public synchronized void accept(MediaPacket packet) {
+        UUID incoming = packet.clip() == null ? new UUID(0, 0) : packet.clip();
+        if (!playing || closed || !selectClip(incoming)) {
             return;
         }
         byte[] jpeg = assembler.accept(packet);
@@ -90,7 +91,7 @@ public final class ClipPlayback implements AutoCloseable {
             return;
         }
         // Older senders have frame numbers rather than clip timestamps.
-        long micros = packet.timed() ? packet.frame()
+        long micros = packet.clip() != null ? packet.position()
                 : Math.max(lastVideo + 1, readyAt == 0 ? 0
                         : originMicros + (System.nanoTime() - originNanos) / 1000);
         initializeClock(micros);

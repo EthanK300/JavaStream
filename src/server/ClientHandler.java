@@ -18,12 +18,14 @@ import java.net.InetSocketAddress;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * Owns one accepted TCP control connection and its StreamSession.
  * Clients claim STREAM/WATCH, then PLAY (and optionally SETUP), and streamers
  * can push TEXT lines to playing viewers. When a streamer leaves, its room is
- * closed and every viewer is sent END and disconnected.
+ * closed and every viewer is sent END and disconnected. Server shutdown sends
+ * END to every client before disconnecting it.
  */
 public final class ClientHandler implements Runnable {
 
@@ -31,16 +33,23 @@ public final class ClientHandler implements Runnable {
     private final UdpEndpoint mediaEndpoint;
     private final StreamRegistry registry;
     private final StreamSession session;
+    private final Consumer<ClientHandler> onExit;
     private final AtomicBoolean running = new AtomicBoolean(true);
+    private final AtomicBoolean endSent = new AtomicBoolean(false);
     private volatile StreamRoom room;
 
+    /**
+     * @param onExit called once when this handler's connection is finished
+     */
     public ClientHandler(
             TcpConnection connection,
             UdpEndpoint mediaEndpoint,
-            StreamRegistry registry) {
+            StreamRegistry registry,
+            Consumer<ClientHandler> onExit) {
         this.connection = connection;
         this.mediaEndpoint = mediaEndpoint;
         this.registry = registry;
+        this.onExit = onExit;
         this.session = new StreamSession(UUID.randomUUID().toString());
         this.session.setOutbound(connection::writeLine);
         this.session.setRoomClosedListener(this::onRoomClosed);
@@ -74,6 +83,7 @@ public final class ClientHandler implements Runnable {
                     + " role=" + session.role()
                     + " code=" + session.streamCode());
             shutdown();
+            onExit.accept(this);
         }
     }
 
@@ -290,14 +300,30 @@ public final class ClientHandler implements Runnable {
      */
     private void onRoomClosed(String code) {
         room = null;
-        try {
-            connection.writeLine(Protocol.PUSH_END + " code=" + code + " reason=STREAMER_LEFT");
-        } catch (IOException ignored) {
-            // viewer already gone
-        }
+        sendEnd(Protocol.END_STREAMER_LEFT);
         System.out.println("[handler] evicting viewer session=" + session.sessionId()
                 + " code=" + code);
         shutdown();
+    }
+
+    /** First phase of server shutdown: tell the client why it is about to be disconnected. */
+    public void notifyServerShutdown() {
+        sendEnd(Protocol.END_SERVER_SHUTDOWN);
+    }
+
+    /** Sends at most one END per connection, so the first reason given is the one the client sees. */
+    private void sendEnd(String reason) {
+        if (!endSent.compareAndSet(false, true)) {
+            return;
+        }
+        String code = session.streamCode();
+        try {
+            connection.writeLine(Protocol.PUSH_END
+                    + (code != null ? " code=" + code : "")
+                    + " reason=" + reason);
+        } catch (IOException ignored) {
+            // client already gone
+        }
     }
 
     private void leaveRoom() {

@@ -1,5 +1,8 @@
 package client;
 
+import client.media.ClipPlayback;
+import client.media.VideoSender;
+import client.media.VideoWindow;
 import client.net.NetworkConfig;
 import client.session.ClientRole;
 import client.session.SessionState;
@@ -9,22 +12,17 @@ import common.net.UdpEndpoint;
 import common.protocol.ControlCommand;
 import common.protocol.ControlMessage;
 import common.protocol.MediaPacket;
+import common.protocol.AudioPacket;
 import common.protocol.Protocol;
 import common.protocol.StreamCode;
 
 import java.io.IOException;
-import java.nio.file.Path;
-import java.util.UUID;
-import client.media.ClipPlayback;
-import client.media.VideoSender;
-import client.media.VideoWindow;
-import media.VideoPacket;
-import media.AudioPacket;
 import java.net.DatagramPacket;
 import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -33,10 +31,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Connects as STREAMER or VIEWER. Streamers can push TEXT lines and media
- * datagrams; viewers in PLAY receive {@code MSG} pushes on the control channel
- * and relayed media on their UDP socket. An {@code END} push from the server
- * means the room was closed and this client is done.
+ * Connects as STREAMER or VIEWER. Streamers push TEXT lines and video clips;
+ * viewers in PLAY receive {@code MSG} pushes on the control channel and
+ * relayed video on their UDP socket. An {@code END} push from the server
+ * means the room or server closed and this client is done.
  */
 public final class StreamClient implements AutoCloseable {
 
@@ -48,7 +46,7 @@ public final class StreamClient implements AutoCloseable {
     private final BlockingQueue<String> replies = new LinkedBlockingQueue<>();
     private final AtomicBoolean readerRunning = new AtomicBoolean(false);
     private final AtomicBoolean ended = new AtomicBoolean(false);
-    private final AtomicInteger mediaSequence = new AtomicInteger();
+    private final AtomicInteger frameIds = new AtomicInteger();
 
     private volatile TcpConnection control;
     private volatile UdpEndpoint media;
@@ -224,21 +222,6 @@ public final class StreamClient implements AutoCloseable {
         return send(ControlCommand.CHAT, requireMessage(text));
     }
 
-    /**
-     * Streamer-only: send one media datagram to the server for relay.
-     * Requires SETUP (so the server knows our UDP source) and PLAY.
-     */
-    public void sendMedia(byte[] payload) throws IOException {
-        requireState(SessionState.PLAYING);
-        requireRole(ClientRole.STREAMER, "only streamers can send media");
-        if (!mediaSetup) {
-            throw new IllegalStateException("run setup before sending media");
-        }
-        MediaPacket packet = new MediaPacket(
-                streamCode, mediaSequence.getAndIncrement(), System.currentTimeMillis(), payload);
-        media.send(packet.encode(), serverMedia);
-    }
-
     public void video(Path file) throws IOException {
         requireRole(ClientRole.STREAMER, "only streamers can start a video");
         requireState(SessionState.JOINED, SessionState.READY, SessionState.PLAYING);
@@ -256,16 +239,20 @@ public final class StreamClient implements AutoCloseable {
         videoSender = sender;
         UdpEndpoint socket = media;
         videoThread = new Thread(() -> sender.stream(socket, serverMedia,
-                UUID.randomUUID(), streamCode, mediaSequence::getAndIncrement,
+                UUID.randomUUID(), streamCode, frameIds::getAndIncrement,
                 () -> state.get() == SessionState.PLAYING), "video-sender");
         videoThread.setDaemon(true);
         videoThread.start();
         System.out.println("[video] streaming " + file);
     }
 
-    public void openVideoWindow() throws Exception {
+    /**
+     * Viewer-only: opens the playback window.
+     * @param onClose invoked when the user closes the window
+     */
+    public void openVideoWindow(Runnable onClose) throws Exception {
         if (role == ClientRole.VIEWER && videoWindow == null) {
-            videoWindow = new VideoWindow();
+            videoWindow = new VideoWindow(onClose);
         }
     }
 
@@ -366,10 +353,15 @@ public final class StreamClient implements AutoCloseable {
         replies.offer(EOF);
     }
 
+    /** END [code=CODE] reason=REASON */
     private void handleEnd(String line) {
         String reason = extractField(line, "reason=");
-        System.out.println("[client] stream " + extractField(line, "code=") + " ended"
-                + (reason != null ? " (" + reason + ")" : ""));
+        String message = switch (reason == null ? "" : reason) {
+            case Protocol.END_STREAMER_LEFT -> "the streamer left, room closed";
+            case Protocol.END_SERVER_SHUTDOWN -> "the server is shutting down";
+            default -> "session ended by server" + (reason != null ? " (" + reason + ")" : "");
+        };
+        System.out.println("[client] " + message);
         ended.set(true);
         state.set(SessionState.CLOSED);
     }
@@ -436,29 +428,15 @@ public final class StreamClient implements AutoCloseable {
     }
 
     private void onMedia(MediaPacket packet) {
-        byte[] payload = packet.payload();
-        AudioPacket audio = AudioPacket.decode(payload);
         ClipPlayback playback = clipPlayback;
-        if (audio != null) {
-            if (playback != null) {
-                playback.accept(audio);
-            }
+        if (playback == null) {
             return;
         }
-        VideoPacket video = VideoPacket.decode(new DatagramPacket(payload, payload.length));
-        if (video != null) {
-            if (playback != null) {
-                playback.accept(video);
-            }
-            return;
+        if (packet.isAudio()) {
+            playback.accept(new AudioPacket(packet.clip(), packet.position(), packet.chunk()));
+        } else {
+            playback.accept(packet);
         }
-        String preview = new String(packet.payload(), StandardCharsets.UTF_8)
-                .replaceAll("\\p{Cntrl}", "?");
-        if (preview.length() > 80) {
-            preview = preview.substring(0, 80) + "...";
-        }
-        System.out.println("[media] seq=" + packet.sequence()
-                + " bytes=" + packet.payload().length + "  " + preview);
     }
 
     private String send(ControlCommand command, String argument) throws IOException {

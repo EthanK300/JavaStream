@@ -2,8 +2,7 @@ package client.media;
 
 import common.net.UdpEndpoint;
 import common.protocol.MediaPacket;
-import media.VideoPacket;
-import media.AudioPacket;
+import common.protocol.AudioPacket;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -51,31 +50,32 @@ public final class VideoSender implements AutoCloseable {
         audioThread.setDaemon(true);
         audioThread.start();
         try (var input = new BufferedInputStream(decoder.getInputStream())) {
-            long frameId = 0;
+            long presentationFrame = 0;
             ByteArrayOutputStream frame = new ByteArrayOutputStream();
             int previous = -1;
             int value;
             while (!closed && (value = input.read()) != -1) {
                 frame.write(value);
-                if (frame.size() > VideoPacket.MAX_FRAME) {
+                if (frame.size() > MediaPacket.MAX_FRAME) {
                     throw new IOException("decoded frame exceeds the 1 MiB limit");
                 }
                 if (previous == 0xff && value == 0xd9) {
-                    long presentationMicros = frameId * 1_000_000L / 15;
+                    long presentationMicros = presentationFrame * 1_000_000L / 15;
                     if (!clock.await(presentationMicros)) {
                         break;
                     }
                     byte[] jpeg = frame.toByteArray();
-                    for (int index = 0; index < (jpeg.length + VideoPacket.CHUNK - 1)
-                            / VideoPacket.CHUNK; index++) {
-                        byte[] payload = VideoPacket.encodeTimed(sender, presentationMicros, jpeg, index);
-                        MediaPacket packet = new MediaPacket(code, sequence.getAsInt(),
-                                System.currentTimeMillis(), payload);
+                    int frameId = sequence.getAsInt();
+                    int chunks = (jpeg.length + MediaPacket.MAX_TIMED_CHUNK - 1)
+                            / MediaPacket.MAX_TIMED_CHUNK;
+                    for (int index = 0; index < chunks; index++) {
+                        MediaPacket packet = MediaPacket.ofTimedFrameChunk(
+                                code, frameId, sender, presentationMicros, jpeg, index);
                         socket.send(packet.encode(), server);
                         // Spread the packet burst to reduce receiver socket overruns.
                         Thread.sleep(1);
                     }
-                    frameId++;
+                    presentationFrame++;
                     frame.reset();
                 }
                 previous = value;
@@ -111,9 +111,8 @@ public final class VideoSender implements AutoCloseable {
                 if (!clock.await(samples * 1_000_000L / AudioPacket.SAMPLE_RATE)) {
                     return;
                 }
-                byte[] audio = new AudioPacket(clip, samples, Arrays.copyOf(buffer, size)).encode();
-                socket.send(new MediaPacket(code, sequence.getAsInt(),
-                        System.currentTimeMillis(), audio).encode(), server);
+                AudioPacket audio = new AudioPacket(clip, samples, Arrays.copyOf(buffer, size));
+                socket.send(MediaPacket.ofAudio(code, sequence.getAsInt(), audio).encode(), server);
                 samples += size / AudioPacket.BYTES_PER_SAMPLE;
             }
             if (!closed) {

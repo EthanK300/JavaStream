@@ -11,7 +11,11 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -32,6 +36,7 @@ public final class VideoStreamServer implements AutoCloseable {
     private UdpEndpoint mediaEndpoint;
     private ExecutorService clientPool;
     private Thread relayThread;
+    private final Set<ClientHandler> handlers = ConcurrentHashMap.newKeySet();
 
     public VideoStreamServer(NetworkConfig config) {
         this.config = Objects.requireNonNull(config, "config");
@@ -79,7 +84,9 @@ public final class VideoStreamServer implements AutoCloseable {
                     client.setSoTimeout(config.soTimeoutMs());
                 }
                 TcpConnection connection = new TcpConnection(client);
-                ClientHandler handler = new ClientHandler(connection, mediaEndpoint, registry);
+                ClientHandler handler = new ClientHandler(
+                        connection, mediaEndpoint, registry, handlers::remove);
+                handlers.add(handler);
                 clientPool.execute(handler);
             } catch (SocketException ex) {
                 if (running.get()) {
@@ -114,6 +121,18 @@ public final class VideoStreamServer implements AutoCloseable {
             } catch (IOException ignored) {
                 // shutting down
             }
+        }
+        List<ClientHandler> active = new ArrayList<>(handlers);
+        if (!active.isEmpty()) {
+            System.out.println("[server] shutting down, disconnecting " + active.size() + " client(s)");
+        }
+        // Notify everyone before disconnecting anyone, so viewers learn the real
+        // reason instead of seeing their streamer's room close first.
+        for (ClientHandler handler : active) {
+            handler.notifyServerShutdown();
+        }
+        for (ClientHandler handler : active) {
+            handler.shutdown();
         }
         if (mediaEndpoint != null && !mediaEndpoint.isClosed()) {
             mediaEndpoint.close();

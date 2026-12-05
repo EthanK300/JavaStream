@@ -3,6 +3,8 @@ package client.media;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.Graphics;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.awt.image.BufferedImage;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.JFrame;
@@ -15,7 +17,11 @@ public final class VideoWindow {
     private JFrame window;
     private JPanel panel;
 
-    public VideoWindow() throws Exception {
+    /**
+     * @param onClose run (on the Swing thread) when the user closes the window;
+     *                the window itself stays open until {@link #close()}
+     */
+    public VideoWindow(Runnable onClose) throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             window = new JFrame("JavaStream video");
             panel = new JPanel() {
@@ -35,7 +41,13 @@ public final class VideoWindow {
             };
             panel.setPreferredSize(new Dimension(640, 360));
             window.add(panel, BorderLayout.CENTER);
-            window.setDefaultCloseOperation(JFrame.HIDE_ON_CLOSE);
+            window.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
+            window.addWindowListener(new WindowAdapter() {
+                @Override
+                public void windowClosing(WindowEvent event) {
+                    onClose.run();
+                }
+            });
             window.pack();
             window.setVisible(true);
         });
