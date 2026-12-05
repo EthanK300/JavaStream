@@ -2,7 +2,6 @@ package client;
 
 import client.media.FrameAssembler;
 import client.media.VideoSender;
-import client.media.VideoWindow;
 import client.net.NetworkConfig;
 import client.session.ClientRole;
 import client.session.SessionState;
@@ -21,6 +20,8 @@ import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
@@ -60,11 +61,20 @@ public final class StreamClient implements AutoCloseable {
     private volatile boolean mediaSetup;
     private VideoSender videoSender;
     private Thread videoThread;
-    private volatile VideoWindow videoWindow;
     private final FrameAssembler videoFrames = new FrameAssembler();
+    private volatile ClientListener listener = new ClientListener() {};
 
     public StreamClient(NetworkConfig config) {
         this.config = Objects.requireNonNull(config, "config");
+    }
+
+    public void setListener(ClientListener listener) {
+        this.listener = Objects.requireNonNull(listener, "listener");
+    }
+
+    /** This client's name in room chat. */
+    public String chatId() {
+        return sessionId == null ? null : Protocol.chatId(sessionId);
     }
 
     public SessionState state() {
@@ -229,20 +239,17 @@ public final class StreamClient implements AutoCloseable {
         UdpEndpoint socket = media;
         videoThread = new Thread(() -> sender.stream(socket, serverMedia,
                 streamCode, frameIds::getAndIncrement,
-                () -> state.get() == SessionState.PLAYING), "video-sender");
+                () -> state.get() == SessionState.PLAYING,
+                this::showFrame,
+                this::videoStatus), "video-sender");
         videoThread.setDaemon(true);
         videoThread.start();
-        System.out.println("[video] streaming " + file);
+        videoStatus("streaming " + file.getFileName());
     }
 
-    /**
-     * Viewer-only: opens the playback window.
-     * @param onClose invoked when the user closes the window
-     */
-    public void openVideoWindow(Runnable onClose) throws Exception {
-        if (role == ClientRole.VIEWER && videoWindow == null) {
-            videoWindow = new VideoWindow(onClose);
-        }
+    private void videoStatus(String status) {
+        System.out.println("[video] " + status);
+        listener.onVideoStatus(status);
     }
 
     private void stopVideo() {
@@ -336,8 +343,10 @@ public final class StreamClient implements AutoCloseable {
         } catch (IOException ex) {
             // fall through to EOF handling
         }
-        if (readerRunning.get() && state.get() != SessionState.CLOSED) {
-            ended.set(true);
+        if (readerRunning.get() && state.get() != SessionState.CLOSED
+                && ended.compareAndSet(false, true)) {
+            System.out.println("[client] lost connection to the server");
+            listener.onEnded("lost connection to the server");
         }
         replies.offer(EOF);
     }
@@ -353,6 +362,7 @@ public final class StreamClient implements AutoCloseable {
         System.out.println("[client] " + message);
         ended.set(true);
         state.set(SessionState.CLOSED);
+        listener.onEnded(message);
     }
 
     /**
@@ -363,26 +373,35 @@ public final class StreamClient implements AutoCloseable {
             return;
         }
         // MSG <timestamp> <text...>
-        String rest = line.substring(Protocol.PUSH_MSG.length()).trim();
-        int space = rest.indexOf(' ');
-        if (space < 0) {
-            System.out.println("[stream] " + rest);
+        String[] parts = line.substring(Protocol.PUSH_MSG.length()).trim().split(" ", 2);
+        if (parts.length < 2) {
             return;
         }
-        System.out.println("[stream] " + rest.substring(0, space) + "  " + rest.substring(space + 1));
+        System.out.println("[stream] " + parts[0] + "  " + parts[1]);
+        listener.onStreamText(parseTime(parts[0]), parts[1]);
     }
 
     /**
      * Room chat: show for streamers and viewers, including while paused.
-     * Format: CHATMSG <timestamp> <fromId> <text...>
+     * Format: CHATMSG <timestamp> <fromId> <STREAMER|VIEWER> <text...>
      */
     private void handleIncomingChat(String line) {
-        String[] parts = line.substring(Protocol.PUSH_CHAT.length()).trim().split(" ", 3);
-        if (parts.length < 3) {
-            System.out.println("[chat] " + String.join(" ", parts));
+        String[] parts = line.substring(Protocol.PUSH_CHAT.length()).trim().split(" ", 4);
+        if (parts.length < 4) {
             return;
         }
-        System.out.println("[chat] " + parts[0] + "  " + parts[1] + ": " + parts[2]);
+        boolean fromStreamer = parts[2].equals(ClientRole.STREAMER.name());
+        System.out.println("[chat] " + parts[0] + "  " + parts[1]
+                + (fromStreamer ? " (streamer)" : "") + ": " + parts[3]);
+        listener.onChat(parseTime(parts[0]), parts[1], fromStreamer, parts[3]);
+    }
+
+    private static Instant parseTime(String raw) {
+        try {
+            return Instant.parse(raw);
+        } catch (DateTimeParseException ex) {
+            return Instant.now();
+        }
     }
 
     /**
@@ -418,14 +437,16 @@ public final class StreamClient implements AutoCloseable {
 
     private void onMedia(MediaPacket packet) {
         byte[] jpeg = videoFrames.accept(packet);
-        VideoWindow window = videoWindow;
-        if (jpeg == null || window == null) {
-            return;
+        if (jpeg != null) {
+            showFrame(jpeg);
         }
+    }
+
+    private void showFrame(byte[] jpeg) {
         try {
             BufferedImage image = ImageIO.read(new ByteArrayInputStream(jpeg));
             if (image != null) {
-                window.display(image);
+                listener.onVideoFrame(image);
             }
         } catch (IOException ex) {
             System.err.println("[video] invalid frame: " + ex.getMessage());
@@ -480,9 +501,6 @@ public final class StreamClient implements AutoCloseable {
 
     private void closeSockets() {
         stopVideo();
-        if (videoWindow != null) {
-            videoWindow.close();
-        }
         readerRunning.set(false);
         TcpConnection conn = control;
         control = null;

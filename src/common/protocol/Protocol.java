@@ -10,7 +10,9 @@ public final class Protocol {
     /** Longest TEXT/CHAT body. */
     public static final int MAX_MESSAGE_LENGTH = 1024;
 
+    /** {@code MSG <timestamp> <text>} */
     public static final String PUSH_MSG = "MSG";
+    /** {@code CHATMSG <timestamp> <chatId> <STREAMER|VIEWER> <text>} */
     public static final String PUSH_CHAT = "CHATMSG";
     public static final String PUSH_END = "END";
 
@@ -34,6 +36,15 @@ public final class Protocol {
             }
         }
         return true;
+    }
+
+    /**
+     * Short public name for a session in chat: the first 8 hex digits of its id.
+     * Lets a client recognise its own messages.
+     */
+    public static String chatId(String sessionId) {
+        String compact = sessionId.replace("-", "");
+        return compact.length() <= 8 ? compact : compact.substring(0, 8);
     }
 
     public static boolean isPush(String line, String prefix) {

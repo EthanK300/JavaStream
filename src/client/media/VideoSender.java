@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 
 /** FFmpeg decodes the clip to independent JPEG frames, paced at 15 fps. */
@@ -30,9 +31,13 @@ public final class VideoSender implements AutoCloseable {
     /**
      * @param frameIds supplies increasing frame numbers, shared across clips so
      *                 viewers never see a frame number go backwards
+     * @param onFrame  receives each JPEG frame after it is sent (local preview)
+     * @param onStatus receives a one-line status when the clip ends or fails;
+     *                 not called if the sender was closed deliberately
      */
     public void stream(UdpEndpoint socket, SocketAddress server,
-            String code, IntSupplier frameIds, BooleanSupplier playing) {
+            String code, IntSupplier frameIds, BooleanSupplier playing,
+            Consumer<byte[]> onFrame, Consumer<String> onStatus) {
         try (var input = new BufferedInputStream(decoder.getInputStream())) {
             ByteArrayOutputStream frame = new ByteArrayOutputStream();
             int previous = -1;
@@ -58,6 +63,7 @@ public final class VideoSender implements AutoCloseable {
                         // Spread the packet burst to reduce receiver socket overruns.
                         Thread.sleep(1);
                     }
+                    onFrame.accept(jpeg);
                     frame.reset();
                     long remaining = 66_666_667L - (System.nanoTime() - started);
                     if (remaining > 0) {
@@ -68,12 +74,12 @@ public final class VideoSender implements AutoCloseable {
             }
             if (!closed) {
                 int status = decoder.waitFor();
-                System.out.println(status == 0 ? "[video] clip finished"
-                        : "[video] FFmpeg failed with exit code " + status);
+                onStatus.accept(status == 0 ? "clip finished"
+                        : "FFmpeg failed with exit code " + status);
             }
         } catch (IOException ex) {
             if (!closed) {
-                System.err.println("[video] " + ex.getMessage());
+                onStatus.accept("video error: " + ex.getMessage());
             }
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
@@ -87,5 +93,4 @@ public final class VideoSender implements AutoCloseable {
         closed = true;
         decoder.destroyForcibly();
     }
-
 }

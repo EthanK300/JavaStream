@@ -280,14 +280,9 @@ public final class ClientHandler implements Runnable {
             connection.writeLine("ERR BAD_TEXT");
             return;
         }
-        String fromId = shortId(session.sessionId());
-        int delivered = current.broadcastChat(fromId, text);
+        int delivered = current.broadcastChat(
+                Protocol.chatId(session.sessionId()), session.role(), text);
         connection.writeLine("OK CHAT delivered=" + delivered);
-    }
-
-    private static String shortId(String sessionId) {
-        String compact = sessionId.replace("-", "");
-        return compact.length() <= 8 ? compact : compact.substring(0, 8);
     }
 
     private void handleTeardown() throws IOException {

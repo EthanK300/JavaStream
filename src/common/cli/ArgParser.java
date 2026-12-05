@@ -112,12 +112,14 @@ public final class ArgParser {
 
     public String host(String name, String defaultValue) {
         Optional<String> raw = value(name);
-        if (raw.isEmpty()) {
-            return defaultValue;
-        }
-        String host = raw.get().trim();
+        return raw.isEmpty() ? defaultValue : parseHost("--" + name, raw.get());
+    }
+
+    /** Hostname or IP literal: letters, digits, '.', ':' and '-' only. */
+    public static String parseHost(String label, String raw) {
+        String host = raw.trim();
         if (!HOST.matcher(host).matches()) {
-            throw new IllegalArgumentException("--" + name + " is not a valid host: " + raw.get());
+            throw new IllegalArgumentException(label + " is not a valid host: " + raw);
         }
         return host;
     }
