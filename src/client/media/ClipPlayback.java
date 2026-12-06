@@ -21,10 +21,13 @@ import javax.sound.sampled.SourceDataLine;
 
 /**
  * A bounded 100 ms playback buffer. The speaker sample position is the video
- * clock whenever audio is available. Silent clips use a local monotonic clock.
+ * clock while it advances normally. Silent clips and stalled sound devices
+ * use a local monotonic clock so incoming pictures can keep moving.
  */
 public final class ClipPlayback implements AutoCloseable {
     private static final long BUFFER_NANOS = 100_000_000L;
+    private static final long AUDIO_CLOCK_STALL_NANOS = 250_000_000L;
+    private static final long MAX_AUDIO_LAG_MICROS = 750_000L;
     private static final AudioFormat FORMAT =
             new AudioFormat(AudioPacket.SAMPLE_RATE, 16, 1, true, false);
     private final Consumer<BufferedImage> display;
@@ -60,6 +63,10 @@ public final class ClipPlayback implements AutoCloseable {
     private long pausedNanos;
     private long lastMediaNanos;
     private long lastPlaybackNanos;
+    private long lastDeviceFrame = -1;
+    private long lastDeviceProgressNanos;
+    private boolean audioClockFallback;
+    private long clockFallbacks;
     private volatile double gain = 1.0;
 
     public ClipPlayback(Consumer<BufferedImage> display) {
@@ -170,6 +177,7 @@ public final class ClipPlayback implements AutoCloseable {
         audioSkipped = 0;
         silenceSamples = 0;
         maxSyncErrorMicros = 0;
+        clockFallbacks = 0;
         statisticsStarted = 0;
         pausedAt = 0;
         pausedNanos = 0;
@@ -199,6 +207,9 @@ public final class ClipPlayback implements AutoCloseable {
         nextSample = -1;
         lastVideo = -1;
         lastAudioArrival = 0;
+        lastDeviceFrame = -1;
+        lastDeviceProgressNanos = 0;
+        audioClockFallback = false;
         if (line != null) {
             line.stop();
             line.flush();
@@ -255,14 +266,45 @@ public final class ClipPlayback implements AutoCloseable {
             return null;
         }
         playAudio();
-        long position = originMicros + (System.nanoTime() - originNanos) / 1000;
+        long now = System.nanoTime();
+        long position = originMicros + (now - originNanos) / 1000;
         if (line != null && nextSample >= 0
-                && System.nanoTime() - lastAudioArrival < 500_000_000L) {
-            position = (baseSample + line.getLongFramePosition() - baseLineFrame)
+                && now - lastAudioArrival < 500_000_000L) {
+            long deviceFrame = line.getLongFramePosition();
+            if (deviceFrame != lastDeviceFrame) {
+                lastDeviceFrame = deviceFrame;
+                lastDeviceProgressNanos = now;
+            }
+            long audioPosition = (baseSample + deviceFrame - baseLineFrame)
                     * 1_000_000L / AudioPacket.SAMPLE_RATE;
-            // Keep the fallback clock aligned if audio ends before the pictures.
-            originMicros = position;
-            originNanos = System.nanoTime();
+            boolean stalled = !video.isEmpty()
+                    && now - lastDeviceProgressNanos >= AUDIO_CLOCK_STALL_NANOS;
+            boolean behindVideo = !video.isEmpty()
+                    && video.lastKey() - audioPosition > MAX_AUDIO_LAG_MICROS;
+            boolean recovering = audioClockFallback && Math.abs(audioPosition - position) > 150_000L;
+            if (stalled || behindVideo || recovering) {
+                if (!audioClockFallback) {
+                    audioClockFallback = true;
+                    clockFallbacks++;
+                    // Join the recent pictures instead of waiting for a stalled
+                    // sound device to catch up to an ever-growing live stream.
+                    if (!video.isEmpty()) {
+                        position = Math.max(position, video.lastKey() - BUFFER_NANOS / 1000);
+                    }
+                    originMicros = position;
+                    originNanos = now;
+                    System.err.println("[video] sound clock stalled or fell behind; using local playback timing");
+                }
+            } else {
+                if (audioClockFallback) {
+                    System.out.println("[video] sound clock recovered; synchronized playback resumed");
+                }
+                audioClockFallback = false;
+                position = audioPosition;
+                // Keep the fallback aligned when audio ends before the pictures.
+                originMicros = position;
+                originNanos = now;
+            }
         }
         var frame = video.floorEntry(position);
         if (frame != null && frame.getKey() > lastVideo) {
@@ -325,6 +367,7 @@ public final class ClipPlayback implements AutoCloseable {
                     nextSample = packet.sampleOffset();
                     baseSample = nextSample;
                     baseLineFrame = line.getLongFramePosition();
+                    lastDeviceFrame = -1;
                     line.start();
                 }
                 if (packet.sampleOffset() < nextSample) {
@@ -367,12 +410,13 @@ public final class ClipPlayback implements AutoCloseable {
                 : Math.max(0, end - statisticsStarted - pausedNanos) / 1_000_000_000.0;
         return String.format(Locale.ROOT,
                 "[receive] display=%.1f FPS payload=%.2f Mbps complete=%d displayed=%d"
-                        + " dropped=%d incomplete=%d packets=%d audioSkipped=%d silence=%.0f ms maxSync=%.0f ms",
+                        + " dropped=%d incomplete=%d packets=%d audioSkipped=%d silence=%.0f ms maxSync=%.0f ms"
+                        + " clockFallbacks=%d",
                 seconds > 0 ? framesDisplayed / seconds : 0,
                 seconds > 0 ? bytesReceived * 8 / seconds / 1_000_000 : 0,
                 framesCompleted, framesDisplayed, framesDropped, assembler.incompleteFrames(),
                 packetsReceived, audioSkipped, silenceSamples * 1000.0 / AudioPacket.SAMPLE_RATE,
-                maxSyncErrorMicros / 1000.0);
+                maxSyncErrorMicros / 1000.0, clockFallbacks);
     }
 
     /** Signed 16-bit little-endian samples multiplied by {@code gain}; a copy unless gain is 1. */

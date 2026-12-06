@@ -195,6 +195,11 @@ excluding local pauses. Mbps measures audio/video payload, excluding network
 headers. Incomplete frames count pictures for which some chunks arrived but
 reassembly failed. Display counts measure submissions to the video window.
 The 30 FPS setting needs more bandwidth and encoding/decoding work than 15 FPS.
+If the viewer's sound-device clock stalls or falls far behind incoming pictures,
+video switches to local timing instead of waiting indefinitely. It returns to
+audio synchronization when the clock catches up. The viewer logs the switch,
+and `stats` reports `clockFallbacks`. Audio and video can temporarily drift
+apart while the sound-device clock is unhealthy.
 
 You can also run without make: `java -cp out/client client.ClientMain viewer MYROOM`
 (and `java -cp out/server server.ServerMain` for the server).
