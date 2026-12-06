@@ -28,8 +28,12 @@ public final class ClipPlayback implements AutoCloseable {
     private static final long BUFFER_NANOS = 100_000_000L;
     private static final long AUDIO_CLOCK_STALL_NANOS = 250_000_000L;
     private static final long MAX_AUDIO_LAG_MICROS = 750_000L;
-    private static final AudioFormat FORMAT =
+    /** Wire format from the streamer: always 48 kHz mono PCM. */
+    private static final AudioFormat MONO =
             new AudioFormat(AudioPacket.SAMPLE_RATE, 16, 1, true, false);
+    /** Fallback for Linux default devices (PipeWire/ALSA) that reject mono. */
+    private static final AudioFormat STEREO =
+            new AudioFormat(AudioPacket.SAMPLE_RATE, 16, 2, true, false);
     private final Consumer<BufferedImage> display;
     private final FrameAssembler assembler = new FrameAssembler();
     private final TreeMap<Long, AudioPacket> audio = new TreeMap<>();
@@ -37,6 +41,8 @@ public final class ClipPlayback implements AutoCloseable {
     private final LinkedHashSet<UUID> retiredClips = new LinkedHashSet<>();
     private final ScheduledExecutorService worker;
     private SourceDataLine line;
+    /** 1 = write mono as received; 2 = duplicate each sample to L/R. */
+    private int outputChannels = 1;
     private UUID clip;
     private boolean playing;
     private boolean closed;
@@ -326,23 +332,40 @@ public final class ClipPlayback implements AutoCloseable {
     }
 
     private void openAudio() {
+        // Prefer mono (matches the UDP payload). Some Linux default devices —
+        // notably PipeWire via ALSA — only accept stereo; upmix then.
+        SourceDataLine opened = tryOpen(MONO, 1);
+        if (opened == null) {
+            opened = tryOpen(STEREO, 2);
+        }
+        if (opened == null) {
+            System.err.println("[audio] output unavailable: no supported 48 kHz line");
+            return;
+        }
+        synchronized (this) {
+            if (closed) {
+                opened.close();
+                return;
+            }
+            line = opened;
+            System.out.println("[audio] playback ready (48 kHz "
+                    + (outputChannels == 1 ? "mono" : "stereo upmix") + ")");
+        }
+    }
+
+    private SourceDataLine tryOpen(AudioFormat format, int channels) {
         SourceDataLine output = null;
         try {
-            output = AudioSystem.getSourceDataLine(FORMAT);
-            output.open(FORMAT, AudioPacket.MAX_PCM * 5);
-            synchronized (this) {
-                if (closed) {
-                    output.close();
-                    return;
-                }
-                line = output;
-                System.out.println("[audio] playback ready (48 kHz mono)");
-            }
+            int bufferBytes = AudioPacket.SAMPLES * channels * AudioPacket.BYTES_PER_SAMPLE * 5;
+            output = AudioSystem.getSourceDataLine(format);
+            output.open(format, bufferBytes);
+            outputChannels = channels;
+            return output;
         } catch (LineUnavailableException | IllegalArgumentException | SecurityException ex) {
             if (output != null) {
                 output.close();
             }
-            System.err.println("[audio] output unavailable: " + ex.getMessage());
+            return null;
         }
     }
 
@@ -357,6 +380,7 @@ public final class ClipPlayback implements AutoCloseable {
             audio.clear();
             return;
         }
+        int frameSize = line.getFormat().getFrameSize();
         try {
             while (!audio.isEmpty()) {
                 AudioPacket packet = audio.firstEntry().getValue();
@@ -375,19 +399,22 @@ public final class ClipPlayback implements AutoCloseable {
                     continue;
                 }
                 long missing = packet.sampleOffset() - nextSample;
-                byte[] pcm = missing > 0
-                        ? new byte[(int) Math.min(missing, AudioPacket.SAMPLES) * 2]
+                byte[] mono = missing > 0
+                        ? new byte[(int) Math.min(missing, AudioPacket.SAMPLES)
+                                * AudioPacket.BYTES_PER_SAMPLE]
                         : scaled(packet.pcm(), gain);
+                byte[] pcm = toOutputPcm(mono);
                 // Never block the network receiver or accumulate stale sound.
                 if (line.available() < pcm.length) {
                     return;
                 }
                 int written = line.write(pcm, 0, pcm.length);
                 lastPlaybackNanos = System.nanoTime();
+                int frames = written / frameSize;
                 if (missing > 0) {
-                    silenceSamples += written / AudioPacket.BYTES_PER_SAMPLE;
+                    silenceSamples += frames;
                 }
-                nextSample += written / AudioPacket.BYTES_PER_SAMPLE;
+                nextSample += frames;
                 if (missing == 0) {
                     audio.pollFirstEntry();
                 }
@@ -401,6 +428,21 @@ public final class ClipPlayback implements AutoCloseable {
             audio.clear();
             System.err.println("[audio] playback stopped: " + ex.getMessage());
         }
+    }
+
+    /** Keep wire audio as mono; duplicate samples when the device opened stereo. */
+    private byte[] toOutputPcm(byte[] mono) {
+        if (outputChannels <= 1) {
+            return mono;
+        }
+        byte[] stereo = new byte[mono.length * 2];
+        for (int i = 0, o = 0; i + 1 < mono.length; i += 2, o += 4) {
+            stereo[o] = mono[i];
+            stereo[o + 1] = mono[i + 1];
+            stereo[o + 2] = mono[i];
+            stereo[o + 3] = mono[i + 1];
+        }
+        return stereo;
     }
 
     public synchronized String statistics() {

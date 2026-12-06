@@ -272,7 +272,7 @@ through.
 | `That room is full` | Room has `--max-viewers` viewers already. |
 | `[video] ... Cannot run program "ffmpeg"` | Install ffmpeg and make sure it's on `PATH`. |
 | Viewer video stays black | Make sure the streamer has picked a video and isn't paused. If chat works but video doesn't on another machine, the viewer's UDP port is blocked (see "Running across machines", step 5). |
-| No sound on the viewer | Check the viewer isn't muted or at 0% volume, and the streamer hasn't clicked **Mute audio**. `[audio] output unavailable` in the viewer's terminal means Java couldn't open a sound device. Clips with no audio track print `[audio] no audio available` on the streamer. |
+| No sound on the viewer | Check the viewer isn't muted or at 0% volume, and the streamer hasn't clicked **Mute audio**. `[audio] output unavailable` in the viewer's terminal means Java couldn't open a sound device. On some Linux setups the default device rejects mono, so the viewer automatically upmixes to stereo (`playback ready (48 kHz stereo upmix)`). Clips with no audio track print `[audio] no audio available` on the streamer. |
 | Remote client: `Connection refused` / timeout | Wrong server IP, server firewall blocking TCP 8554, or the Wi-Fi isolates devices. |
 
 ## Project layout
